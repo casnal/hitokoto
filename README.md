@@ -13,7 +13,7 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 
 ## 構成
 
-サーバーなしの静的サイト。`docs/` を GitHub Pages で公開する。Claude API をブラウザから直接呼び、APIキーは設定画面で入力してその端末にだけ保存する（このリポジトリには含めない）。
+サーバーなしの静的サイト。GitHub Actions がビルドして GitHub Pages で公開する。Claude API をブラウザから直接呼び、APIキーは設定画面で入力してその端末にだけ保存する（このリポジトリには含めない）。
 
 | 技術 | 用途 |
 |---|---|
@@ -85,10 +85,10 @@ npm install
 npm run dev         # 開発サーバー
 npm run typecheck   # 型チェック
 npm test            # 単体テスト（データの移行、状態遷移、単語の突き合わせやレベル判定などの純粋関数）
-npm run build       # docs/ を作る
+npm run build       # dist/ を作る
 npm run e2e         # 通しテスト（ビルドしたものに対して。Claude API とマイクは偽物に差し替え）
 ```
 
-変更したら `npm run build` して `docs/` ごとコミットする。`main` に入ると公開される。push のたびに GitHub Actions（`.github/workflows/ci.yml`）が、型チェック → 単体テスト → ビルド → 通しテストを実行する。
+push のたびに GitHub Actions（`.github/workflows/ci.yml`）が、型チェック → 単体テスト → ビルド → 通しテストを実行する。`main` への push で、すべて通ったときだけ、テストしたビルドそのものが Pages に公開される。ビルド成果物（`dist/`）はコミットしない。Node の版は `.nvmrc`。
 
 通しテストは `e2e/` にある。`app.spec.ts`（初回設定、会話とふり返り、場面、文の訂正、言い直し、旧データの引き継ぎとバックアップ、ヒントのドロワーとプロフィールのシート）、`course.spec.ts`（修了と次のコース、作り直し、削除）、`progress.spec.ts`（単語ごとの聞き取り結果、録音、定点チェック、案内の間隔）、`pwa.spec.ts`（オフライン起動）。

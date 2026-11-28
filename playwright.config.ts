@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// End-to-end tests run against the built app (docs/), with the Claude API and the microphone replaced by fakes.
+// End-to-end tests run against the built app (dist/), with the Claude API and the microphone replaced by fakes.
 export default defineConfig({
   testDir: "e2e",
   fullyParallel: true,

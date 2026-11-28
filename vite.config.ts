@@ -11,7 +11,7 @@ const BUILD = now.slice(0, 10).replaceAll("-", "") + "-" + now.slice(11, 16).rep
 export default defineConfig({
   base: "./",                       // served from a sub-path on GitHub Pages
   define: { __BUILD__: JSON.stringify(BUILD) },
-  build: { outDir: "docs", emptyOutDir: true, target: "es2022" },
+  build: { outDir: "dist", emptyOutDir: true, target: "es2022" },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   plugins: [
     react(),
