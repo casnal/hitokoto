@@ -4,6 +4,9 @@ import { z } from "zod";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 
+// The page forbids eval-style code (Content-Security-Policy), so tell zod not to try it.
+z.config({ jitless: true });
+
 // Prices are USD per million tokens, used only for the rough spend estimate in Settings.
 export const MODELS = {
   haiku: { id: "claude-haiku-5-5", label: "Haiku 5.5（速い・安い）", inUsd: 0.1, outUsd: 0.5 },

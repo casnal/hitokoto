@@ -478,6 +478,7 @@ function renderReview(root) {
 }
 function renderTalk() {
   const root = $("#view-talk"); root.replaceChildren();
+  syncWakeLock();
   if (!talk) return renderStart(root);
   if (talk.phase === "reviewing") {
     root.append(el("div", { class: "card", role: "status" }, el("h2", null, "ふり返りを作っています…"),
@@ -686,11 +687,19 @@ function renderSettings() {
     el("input", { id: "backup-file", type: "file", accept: "application/json,.json", hidden: true, onchange: (e) => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ""; } }),
     setUi.backupMsg ? el("div", { class: "ok", role: "status" }, setUi.backupMsg) : null));
 
-  root.append(el("div", { class: "card" }, el("h3", null, "ホーム画面に追加"),
-    el("p", { class: "tip" }, "Chromeの右上のメニュー（︙）から「ホーム画面に追加」または「アプリをインストール」を選ぶと、アプリのように開けます。"),
+  root.append(el("div", { class: "card" }, el("h3", null, "このアプリについて"),
+    standalone() ? el("p", { class: "tip" }, "インストール済みです。GitHubを更新すると、次に開いたときに自動で新しい版になります。")
+      : shell.installPrompt ? el("button", { class: "btn primary", onclick: async () => { const p = shell.installPrompt; shell.installPrompt = null; p.prompt(); try { await p.userChoice; } catch {} renderSettings(); } }, "アプリとしてインストール")
+      : el("p", { class: "tip" }, "Chromeの右上のメニュー（︙）から「ホーム画面に追加」または「アプリをインストール」を選ぶと、アプリのように開けます。"),
+    el("div", { class: "kv" }, el("span", null, "版"), el("b", null, typeof __BUILD__ === "string" ? __BUILD__ : "dev")),
+    el("div", { class: "kv" }, el("span", null, "データの保護"), el("b", null, shell.persisted === true ? "有効" : shell.persisted === false ? "未設定" : "確認中")),
     el("div", { class: "kv" }, el("span", null, "音声認識"), el("b", null, SR ? "使えます" : "使えません")),
     el("div", { class: "kv" }, el("span", null, "読み上げ"), el("b", null, synthOK ? "使えます" : "使えません"))));
 }
+
+const shell = { installPrompt: null, persisted: null };
+let wakeLock = null;
+const standalone = () => window.matchMedia("(display-mode: standalone)").matches;
 
 /* ---------- views ---------- */
 const VIEWS = ["talk", "notes", "retry", "settings"];
@@ -709,7 +718,50 @@ function renderAll() { renderStats(); renderTalk(); renderNotes(); renderRetry()
 window.addEventListener("hashchange", () => { showView(); window.scrollTo({ top: 0 }); });
 renderAll(); showView();
 
-if ("serviceWorker" in navigator && location.protocol === "https:") {
-  navigator.serviceWorker.register("sw.js").catch(() => {});
+/* ---------- app shell: updates, offline, install, screen ---------- */
+const banner = { offline: !navigator.onLine, update: false };
+function renderBanner() {
+  const b = $("#banner"); b.replaceChildren();
+  if (banner.update) b.append(el("span", null, "新しい版があります。"), el("button", { onclick: () => location.reload() }, "更新する"));
+  else if (banner.offline) b.append(el("span", null, "オフラインです。ノートは見られますが、AIとの会話と答え合わせにはネットが必要です。"));
+  b.hidden = !b.childNodes.length;
 }
-if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+window.addEventListener("online", () => { banner.offline = false; renderBanner(); });
+window.addEventListener("offline", () => { banner.offline = true; renderBanner(); });
+renderBanner();
+
+const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer);
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+    // Look for a new version whenever the app comes back to the front, and once an hour while open.
+    const check = () => { if (navigator.onLine) reg.update().catch(() => {}); };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+    setInterval(check, 60 * 60 * 1000);
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController) return;                    // first install: nothing to update
+    if (busyNow()) { banner.update = true; renderBanner(); }   // don't interrupt a conversation
+    else location.reload();
+  });
+}
+
+// Ask the browser not to clear the notebook when storage runs low.
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then((ok) => { shell.persisted = ok; }).catch(() => {});
+
+// Install button (Chrome offers the prompt once the app is installable).
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); shell.installPrompt = e; renderSettings(); });
+window.addEventListener("appinstalled", () => { shell.installPrompt = null; renderSettings(); });
+
+// Keep the screen on during a conversation.
+async function syncWakeLock() {
+  const want = !!talk && talk.phase !== "review" && document.visibilityState === "visible";
+  try {
+    if (want && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request("screen"); wakeLock.addEventListener("release", () => { wakeLock = null; }); }
+    else if (!want && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { wakeLock = null; }
+}
+document.addEventListener("visibilitychange", syncWakeLock);
+
+// Leaving the app: stop the microphone and any speech.
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { micStop(); if (synthOK) speechSynthesis.cancel(); } });
