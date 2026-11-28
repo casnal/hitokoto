@@ -1,4 +1,5 @@
-// The shape of everything the app stores (data version 3). See data.ts for how older shapes are migrated.
+// The learner's data (data version 3). `Store` is all of it as one object: the shape of a backup file and the input and
+// output of migration (data.ts). In the database the same records live in tables and single-row values (db.ts).
 
 export type PhraseSrc = "course" | "scene" | "mistake";
 export interface PhraseErr { said: string; reason: string; cat: string; count: number; at: number; first: number; context: string }

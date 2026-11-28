@@ -1,4 +1,4 @@
-// The database is the source of truth. Screens subscribe to it with live queries (data.tsx); actions change it in
+// The database is the source of truth. Screens subscribe to it with live queries (data-context.tsx); actions change it in
 // transactions (logic.ts). Nothing about the learner is held in memory between the two.
 import Dexie, { type Table } from "dexie";
 import { emptyStore, migrate, repair, VERSION } from "./data";
