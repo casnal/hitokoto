@@ -10,12 +10,15 @@ export interface ReviewResult {
   summary: string; good: string[]; ids: string[]; retries: { id: string; ok: boolean }[]; facts: string[];
   step?: { title: string; passed: boolean; courseDone: boolean }; scene?: { title: string; passed: boolean }; person?: string;
   level?: { from: number; to: number; almost: boolean };
+  stories?: { id: string; title: string; status: string }[];
 }
 /** Everything about one conversation that outlives a single state. Never mutated: transitions build a new one. */
 export interface Ctx {
   cat: string; kind: "step" | "scene" | "person" | "free"; stepId: string; sceneId: string; personId: string; partner: Partner | null;
   system: string; msgs: { role: "user" | "assistant"; content: string | unknown[] }[]; items: TalkItem[]; targets: string[];
   scene: string; goal: string; done: boolean; hintCount: number;
+  /** stories the partner was asked to invite */
+  episodes?: string[];
 }
 
 export type TalkState =

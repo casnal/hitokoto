@@ -1,6 +1,6 @@
 // Every instruction sent to Claude lives here, apart from the screens that use them.
 import { LEVELS, PROFILE_ITEMS, type CATEGORIES } from "./content";
-import type { CheckAnswer, Person, Phrase, Profile, Scene, Step } from "./types";
+import type { CheckAnswer, Episode, Person, Phrase, Profile, Scene, Step } from "./types";
 
 const clip = (s: unknown, n: number) => String(s == null ? "" : s).slice(0, n);
 
@@ -17,11 +17,11 @@ export interface TalkOpts { cat?: (typeof CATEGORIES)[number]; step?: Step; pers
 export interface PromptCtx { profile: Profile; recentScenes: string[]; level: number }
 
 /** System prompt for the role-play partner. */
-export function chatRules(ctx: PromptCtx, { cat, step, person, scene: mine }: TalkOpts, targets: Phrase[]): string {
+export function chatRules(ctx: PromptCtx, { cat, step, person, scene: mine }: TalkOpts, targets: Phrase[], stories: Episode[] = []): string {
   const about = profileLines(ctx.profile);
   const recent = ctx.recentScenes.slice(-4);
   let scene: string;
-  const fixed = step || mine;
+  const fixed = step || mine, fixedScene = !!fixed;
   if (fixed) scene = `Scene to play (fixed${mine ? ", a real situation from the learner's own life that they asked to rehearse" : ", part of the learner's course"}):
 ${clip(fixed.situation, 600)}${mine && mine.kind === "past" ? "\nThe learner struggled in this situation in real life. Play it realistically but patiently, so that this time they can get through it." : ""}
 The learner's goal in this scene: ${clip(fixed.goal, 80)}. Use that as goal_ja. ${fixed.partner ? `Your character is ${clip(fixed.partner.name, 40)} (${clip(fixed.partner.ja, 60)}), the same as last time.` : "Give your character a first name."}`;
@@ -40,6 +40,10 @@ ${scene}
 ${targets.length ? `
 The learner is practising these sentences (their own sentences, or ones they got wrong before). Do not say them, mention them or teach them. Steer the conversation with your questions so that the learner naturally needs to say something like each one:
 ${targets.map((m) => `- "${clip(m.en, 120)}" (${clip(m.ja, 80)})`).join("\n")}
+` : ""}
+${stories.length ? `
+The learner has prepared ${stories.length > 1 ? "these short stories" : "this short story"} from their own life and wants practice telling ${stories.length > 1 ? "them" : "it"} in English. Do not tell ${stories.length > 1 ? "them" : "it"} yourself or mention that ${stories.length > 1 ? "they exist" : "it exists"}. When the conversation allows it naturally, ask an open question that invites the learner to tell ${stories.length > 1 ? "one of them" : "it"} (for example about something that happened recently, a trip, or their work), then listen and ask one or two follow-up questions.${fixedScene ? " In this fixed scene, do this only if it fits the scene; otherwise leave the stories alone." : ""}
+${stories.map((e) => `- ${clip(e.title, 40)}: ${clip(e.oneLine.en, 200)}`).join("\n")}
 ` : ""}
 How to talk (difficulty level ${ctx.level} of 5):
 - ${LEVELS[ctx.level].en}
@@ -125,8 +129,9 @@ Also:
 - new_facts_ja: up to 3 facts about the learner's real life that they revealed in this conversation and that are not already in their known profile, each as one short Japanese phrase (for example 「先週末に長野で登山をした」). Only real-life facts, not things invented to play the scene; when unsure, leave it empty.
 - recap_ja: one Japanese sentence saying what happened in this conversation, shown to the learner next time as "last time".
 - partner_memory_en: 2 to 4 short English notes of what the partner would remember about the learner from this conversation (things the learner said about themselves, anything that was agreed or left open), so that the same partner can pick the relationship up next time.
+- stories: one entry per prepared story listed by the user, by its index. status "told" if the learner told it so that a listener would understand it, "partly" if they started or told only part of it, "not_told" otherwise. Empty when none are listed.
 - retries: one entry per past expression listed by the user, by its index. status "ok" if the learner said it (or an equally correct version) correctly this time, "again" if they tried and it was still wrong, "not_used" otherwise. Empty when none are listed.`;
-export const reviewUser = (scene: string, known: string[], lines: string, targets: Phrase[]) => `Scene: ${clip(scene, 200)}
+export const reviewUser = (scene: string, known: string[], lines: string, targets: Phrase[], stories: Episode[] = []) => `Scene: ${clip(scene, 200)}
 
 Known profile of the learner:
 ${known.length ? known.join("\n") : "- (empty)"}
@@ -135,7 +140,10 @@ Transcript (P = partner, L = learner):
 ${lines}
 ${targets.length ? `
 Sentences the learner is practising, which the partner tried to bring up:
-${targets.map((m, i) => `[${i}] "${clip(m.en, 120)}" (${clip(m.ja, 80)})`).join("\n")}` : ""}`;
+${targets.map((m, i) => `[${i}] "${clip(m.en, 120)}" (${clip(m.ja, 80)})`).join("\n")}` : ""}${stories.length ? `
+
+Stories the learner prepared, which the partner tried to invite:
+${stories.map((e, i) => `[${i}] ${clip(e.title, 40)}: ${clip(e.oneLine.en, 200)}`).join("\n")}` : ""}`;
 
 export const quizSystem = `A Japanese beginner is practising saying an English sentence from memory, inside a practice app. They speak through speech recognition, so ignore spelling, capitalization and punctuation.
 Decide whether the learner's answer is correct English that conveys the meaning. Other correct wordings count as correct.
@@ -168,3 +176,23 @@ For each pattern:
 - tip_ja: one or two sentences in Japanese on what to do with the mouth or the rhythm to be understood. Practical, no phonetic symbols.
 - drill: 3 short sentences (at most 8 words) rich in that sound, with their Japanese meaning, for the learner to say aloud.`;
 export const soundUser = (pairs: { want: string; got: string }[]) => pairs.map((p) => `${p.want} → ${p.got || "(nothing)"}`).join("\n");
+
+/** Turning a story the learner wrote in Japanese into something they can tell in English. */
+export const episodeSystem = (level: number) => `A Japanese adult learning to speak English writes, in Japanese, something that happened to them or something they want to be able to talk about. Turn it into a short story they can tell in conversation. Keep their facts exactly; invent nothing about them. Write names of people and places in Latin letters.
+The learner's speaking level is ${level} of 5 (1: can say short fixed phrases; 3: simple sentences; 5: natural conversation). Size the English to it: at most ${7 + 2 * level} words per sentence, plain spoken English, mostly past tense for things that happened.
+- title_ja: a short Japanese name for the story, at most 14 characters.
+- tags: 1 to 3 of the allowed tags for the conversations where this story would fit: 自己紹介 (introducing oneself), 仕事 (work talk), 雑談 (small talk), 旅行 (travel), 趣味 (hobbies), 家族・くらし (family and home life).
+- one_line: the story in one sentence, for mentioning it in passing ("I went to Taipei last month and got lost on the first day."), with its Japanese meaning.
+- story: the story in ${level <= 2 ? 3 : level <= 3 ? 4 : 5} sentences: what happened, one detail that makes it vivid, and how it ended or what the learner thought. Each with its Japanese meaning.
+- keywords: 4 to 6 short English cues (single words or two-word phrases) that follow the story in order, for retelling it without the text.
+- questions: 2 or 3 questions a listener would naturally ask after hearing it, with a short answer the learner could give, each with Japanese.
+- facts_ja: facts about the learner's life that the story contains, each as one short Japanese phrase (for example 「先月台北に行った」). Empty if none.`;
+export const episodeUser = (text: string, profile: Profile) => `My story (Japanese):\n${clip(text, 1200)}\n\nMy profile:\n${profileLines(profile).join("\n") || "- (empty)"}`;
+
+/** Checking a retold story: was it understood, whatever the wording. */
+export const retellSystem = `A Japanese learner is practising telling a short story in English from memory, inside a practice app. They speak through speech recognition, so ignore spelling, capitalization and punctuation, and guess kindly at misheard words. Their wording does not need to match the model; what matters is whether a listener would understand the story.
+- conveyed: true if a listener would get the main point of the story.
+- got_ja: the points of the story that came across, each one short Japanese phrase.
+- missing_ja: the points that did not come across or were unclear, each one short Japanese phrase. Empty if nothing important is missing.
+- note_ja: one short, kind sentence in Japanese (at most 50 characters): what was good, or the one thing to add next time.`;
+export const retellUser = (model: string[], answer: string) => `The story (model version):\n${model.join(" ")}\n\nThe learner's retelling:\n${clip(answer, 1200)}`;

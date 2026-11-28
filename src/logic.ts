@@ -1,14 +1,14 @@
 // What the app does: conversations, reviews, the course, registered scenes, practice, backup.
 // Every change to the learner's data is a database transaction; the screens follow through live queries.
-import { askJSON, CATS, ChatSchema, CheckSchema, FixSchema, SoundSchema, MODELS, PingSchema, PlanSchema, QuizSchema, ReviewSchema, ScenePrepSchema, type AskOpts, type ModelKey, type ReviewReply } from "./ai";
-import { CHECK_TASKS, START_LINE } from "./content";
+import { askJSON, CATS, ChatSchema, CheckSchema, EpisodeSchema, FixSchema, RetellSchema, SoundSchema, MODELS, PingSchema, PlanSchema, QuizSchema, ReviewSchema, ScenePrepSchema, type AskOpts, type ModelKey, type ReviewReply } from "./ai";
+import { CHECK_TASKS, START_LINE, TAGS_FOR_CATEGORY } from "./content";
 import { migrate, norm, VERSION } from "./data";
 import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll } from "./db";
-import { chatRules, checkSystem, checkUser, soundSystem, soundUser, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
-import { countWords, dayStr, errCount, heardRate, isEnglish, levelOf, matchWords, nextLevel, openErr, openOwn, pickQuiz, pickTargets, practised, withToday } from "./select";
+import { chatRules, checkSystem, checkUser, episodeSystem, episodeUser, retellSystem, retellUser, soundSystem, soundUser, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
+import { countWords, dayStr, errCount, heardRate, isEnglish, levelOf, matchWords, nextLevel, openErr, openOwn, pickEpisodes, pickQuiz, pickTargets, practised, withToday } from "./select";
 import { clip, emit, key, settings, ui } from "./state";
 import type { Ctx, ReviewResult } from "./talk/machine";
-import type { CheckAnswer, Phrase, Profile, Scene, Usage } from "./types";
+import type { CheckAnswer, Episode, Phrase, Profile, Scene, Usage } from "./types";
 import { toast } from "sonner";
 import type { z } from "zod";
 
@@ -49,14 +49,16 @@ export const addReviewFact = (text: string) => kvUpdate("profile", (p) => addFac
 /* ---------- conversation: the pieces of work the conversation machine (talk/) starts ---------- */
 /** Build the starting context of a conversation: who the partner is, what to draw out, and the instructions for Claude. */
 export async function prepareTalk(opts: TalkOpts): Promise<Ctx> {
-  const [phrases, profile, stats, level] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("stats"), kvGet("level")]);
+  const [phrases, profile, stats, level, episodes] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("stats"), kvGet("level"), db.episodes.toArray()]);
+  // stories to invite: two that suit a free conversation's kind, or one in a course step or registered scene, used only if it fits
+  const stories = pickEpisodes(episodes, opts.cat ? TAGS_FOR_CATEGORY[opts.cat.id] || [] : [], opts.step || opts.scene ? 1 : 2);
   const targets = pickTargets(phrases, { stepId: opts.step && opts.step.id, sceneId: opts.scene && opts.scene.id });
   await db.phrases.where("id").anyOf(targets.map((p) => p.id)).modify({ tryAt: Date.now() });
   const fixed = opts.step || opts.scene;
   return { cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free",
     stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
     partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : (fixed && fixed.partner) || null, hintCount: 0,
-    system: chatRules({ profile, recentScenes: stats.recentScenes, level: levelOf(level) }, opts, targets),
+    system: chatRules({ profile, recentScenes: stats.recentScenes, level: levelOf(level) }, opts, targets, stories), episodes: stories.map((e) => e.id),
     msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id), scene: "", goal: "", done: false };
 }
 /** One turn of the partner. */
@@ -68,13 +70,14 @@ export const noteActiveDay = () => markDay();
 /* ---------- after the conversation: one review, written to the database in one transaction ---------- */
 export async function reviewTalk(t: Ctx): Promise<ReviewResult> {
   const targets = (await db.phrases.bulkGet(t.targets)).filter((p): p is Phrase => !!p);
+  const stories = (await db.episodes.bulkGet(t.episodes || [])).filter((e): e is Episode => !!e);
   const lines = t.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
-  const { data } = await ai({ model: settings.reviewModel, system: reviewSystem, messages: [{ role: "user", content: reviewUser(t.scene, profileLines(await kvGet("profile")), lines, targets) }],
+  const { data } = await ai({ model: settings.reviewModel, system: reviewSystem, messages: [{ role: "user", content: reviewUser(t.scene, profileLines(await kvGet("profile")), lines, targets, stories) }],
     schema: ReviewSchema, effort: "medium", maxTokens: 16000 });
-  return applyReview(t, data);
+  return applyReview(t, data, stories);
 }
-function applyReview(t: Ctx, data: ReviewReply): Promise<ReviewResult> {
-  return db.transaction("rw", [db.phrases, db.scenes, db.people, db.talks, db.kv], async () => {
+function applyReview(t: Ctx, data: ReviewReply, stories: Episode[]): Promise<ReviewResult> {
+  return db.transaction("rw", [db.phrases, db.scenes, db.people, db.talks, db.episodes, db.kv], async () => {
     const now = Date.now();
     const phrases = await db.phrases.toArray(), byId = new Map(phrases.map((p) => [p.id, p])), changed = new Map<string, Phrase>();
     const profile = await kvGet("profile"), have = new Set(profile.facts.map((f) => f.text));
@@ -104,6 +107,14 @@ function applyReview(t: Ctx, data: ReviewReply): Promise<ReviewResult> {
       changed.set(m.id, m); out.retries.push({ id: m.id, ok: r.status === "ok" });
     });
     await db.phrases.bulkPut([...changed.values()]);
+    // stories the partner invited: told in full counts as told
+    const toldStories: { id: string; title: string; status: string }[] = [];
+    for (const r of data.stories || []) {
+      const e = stories[Number(r.index)]; if (!e || r.status === "not_told") continue;
+      if (r.status === "told") await db.episodes.update(e.id, { told: e.told + 1, toldAt: now });
+      toldStories.push({ id: e.id, title: e.title, status: r.status });
+    }
+    out.stories = toldStories;
 
     // the course step or registered scene, if this was one; it keeps its own character
     const partner = t.partner && t.partner.name ? { name: t.partner.name, ja: t.partner.ja } : null;
@@ -189,6 +200,62 @@ export function deleteScene(id: string) {
   });
 }
 export const deletePerson = (id: string) => db.people.delete(id);
+
+/* ---------- stories: episodes the learner wants to be able to tell ---------- */
+export async function addEpisode(textIn: string) {
+  const text = clip(textIn.trim(), 1200);
+  if (!text) { ui.episode.err = "どんな話かを書いてください。"; emit(); return; }
+  const ep: Episode = { id: "e" + stamp(), text, title: clip(text, 14), tags: [], ready: false, level: 0, oneLine: { en: "", ja: "" }, keywords: [], questions: [], retells: 0, told: 0, at: Date.now() };
+  await db.episodes.add(ep);
+  ui.episode.adding = false; ui.episode.err = ""; emit();
+  if (key.value) void prepareEpisode(ep);
+}
+/** Turn the Japanese text into an English story at the current level. A second preparation replaces sentences not yet practised. */
+export async function prepareEpisode(ep: Episode) {
+  if (ui.episode.busyId) return;
+  ui.episode.busyId = ep.id; ui.episode.err = ""; emit();
+  try {
+    const level = levelOf(await kvGet("level"));
+    const { data } = await ai({ model: settings.reviewModel, system: episodeSystem(level), messages: [{ role: "user", content: episodeUser(ep.text, await kvGet("profile")) }], schema: EpisodeSchema, effort: "medium", maxTokens: 8000 });
+    const story = (data.story || []).slice(0, 6).map((x) => ({ en: clip(x.en, 240).trim(), ja: clip(x.ja, 240) })).filter((x) => x.en);
+    if (!story.length) throw { code: "bad_output" };
+    await db.transaction("rw", db.phrases, db.episodes, db.kv, async () => {
+      const now = Date.now();
+      await db.episodes.update(ep.id, { title: clip(data.title_ja, 40) || ep.title, tags: [...new Set(data.tags || [])].slice(0, 3), ready: true, level,
+        oneLine: { en: clip(data.one_line.en, 240), ja: clip(data.one_line.ja, 240) },
+        keywords: (data.keywords || []).slice(0, 6).map((k) => clip(k, 40)),
+        questions: (data.questions || []).slice(0, 3).map((q) => ({ q: clip(q.q_en, 200), qJa: clip(q.q_ja, 200), a: clip(q.a_en, 200), aJa: clip(q.a_ja, 200) })) });
+      await db.phrases.where("episodeId").equals(ep.id).filter((p) => !practised(p)).delete();
+      const have = new Set((await db.phrases.toArray()).map((p) => norm(p.en)));
+      const fresh: Phrase[] = [];
+      story.forEach((x, i) => {
+        if (have.has(norm(x.en))) return;
+        have.add(norm(x.en));
+        fresh.push({ id: "p" + now.toString(36) + "e" + i, en: x.en, ja: x.ja, src: "episode", episodeId: ep.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now + i });
+      });
+      await db.phrases.bulkAdd(fresh);
+    });
+    ui.episode.facts = { id: ep.id, list: (data.facts_ja || []).slice(0, 4).map((f) => clip(f, 120)).filter(Boolean) };
+    ui.episode.open = ep.id;
+  } catch (e) { ui.episode.err = "話を準備できませんでした。" + errCopy(e); }
+  ui.episode.busyId = ""; emit();
+}
+/** Remove a story. Sentences already practised stay as the learner's own; the rest go with it. */
+export function deleteEpisode(id: string) {
+  return db.transaction("rw", db.phrases, db.episodes, async () => {
+    await db.phrases.where("episodeId").equals(id).filter((p) => !practised(p)).delete();
+    await db.phrases.where("episodeId").equals(id).modify((p) => { delete p.episodeId; });
+    await db.episodes.delete(id);
+  });
+}
+/** Judge a retelling: whether the story came across, whatever the wording. */
+export async function judgeRetell(id: string, answer: string) {
+  const story = (await db.phrases.where("episodeId").equals(id).toArray()).sort((a, b) => a.at - b.at).map((p) => p.en);
+  const { data } = await ai({ model: settings.chatModel, effort: "low", maxTokens: 3000, schema: RetellSchema, system: retellSystem, messages: [{ role: "user", content: retellUser(story, answer) }] });
+  await db.episodes.where("id").equals(id).modify((e) => { e.retells += 1; });
+  await markDay();
+  return { conveyed: !!data.conveyed, got: (data.got_ja || []).slice(0, 5).map((x) => clip(x, 80)), missing: (data.missing_ja || []).slice(0, 5).map((x) => clip(x, 80)), note: clip(data.note_ja, 120) };
+}
 
 /* ---------- correcting or dropping one prepared sentence ---------- */
 export async function fixSentence(b: Phrase, noteIn: string) {

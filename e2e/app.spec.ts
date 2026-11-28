@@ -147,7 +147,7 @@ test("data from the old version is carried over, and a backup can be restored", 
   await expect(page.locator("#retry-pip")).toHaveText("2");
   await expect(page.getByRole("button", { name: "Mia とまた話す" })).toHaveCount(1);     // duplicates merged
   let d = await stored(page);
-  expect(d.meta).toEqual({ v: 4 });
+  expect(d.meta).toEqual({ v: 5 });
   expect(d.phrases.map((p: any) => [p.id, p.src, p.stepId || p.sceneId || "-", p.err ? p.err.count : 0]).sort()).toEqual(
     [["b1", "course", "sA", 0], ["b2", "course", "sB", 1], ["b3", "scene", "c1", 0], ["m1", "mistake", "-", 2]]);
   expect(d.profile).toMatchObject({ fields: { from: "横浜", role: "CTO" }, facts: [{ text: "長野で登山をした", src: "talk" }] });

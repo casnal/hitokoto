@@ -48,3 +48,12 @@ test("level: one hard conversation lowers it, two easy ones in a row raise it", 
   expect(nextLevel(once.level, 6, 0, 0, 0)).toMatchObject({ to: 4 });
   expect(nextLevel({ n: 3, up: 1 }, 2, 0, 0, 0)).toMatchObject({ to: 3 });          // too short to judge
 });
+
+test("stories are offered by tag, least told first, and not again within a day", async () => {
+  const { pickEpisodes } = await import("../src/select");
+  const ep = (id: string, tags: string[], told: number, toldAt = 0, ready = true) => ({ id, text: "", title: id, tags, ready, level: 2, oneLine: { en: "", ja: "" }, keywords: [], questions: [], retells: 0, told, toldAt, at: 1 });
+  const now = 10 * 86400000;
+  const eps = [ep("a", ["仕事"], 2), ep("b", ["旅行"], 0), ep("c", ["仕事", "雑談"], 0), ep("d", ["仕事"], 0, now - 3600000), ep("e", ["仕事"], 0, 0, false)];
+  expect(pickEpisodes(eps, ["仕事"], 5, now).map((e) => e.id)).toEqual(["c", "a"]);
+  expect(pickEpisodes(eps, [], 2, now).map((e) => e.id)).toEqual(["b", "c"]);
+});

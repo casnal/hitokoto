@@ -75,3 +75,10 @@ export const CHECK_TASKS = [
   { id: "past", ja: "昨日したことを話してください。", en: "What did you do yesterday?" },
 ] as const;
 export const CHECK_INTERVALS = [{ days: 0, label: "案内しない" }, { days: 14, label: "2週間ごと" }, { days: 30, label: "1か月ごと" }, { days: 60, label: "2か月ごと" }] as const;
+
+/** Where a story fits. The AI picks from these; conversations use them to choose which story to draw out. */
+export const EPISODE_TAGS = ["自己紹介", "仕事", "雑談", "旅行", "趣味", "家族・くらし"] as const;
+/** Tags that suit each kind of free conversation (an empty list: any tag). */
+export const TAGS_FOR_CATEGORY: Record<string, readonly string[]> = {
+  trip: ["旅行", "雑談"], work: ["仕事", "自己紹介"], friend: ["雑談", "趣味", "家族・くらし", "旅行"], any: [],
+};

@@ -94,7 +94,8 @@ test("repair drops references to missing steps and scenes", () => {
 test("v2: the course gets a number and an empty history; a later course is numbered after its history", () => {
   const v2 = { v: 2, course: { made: 1, steps: [{ id: "s1", title: "a", goal: "b", situation: "c", passed: true, tries: 1 }] }, phrases: { p: { id: "p", en: "Hi.", ja: "", src: "course", stepId: "s1" } } };
   const d = migrate(v2);
-  assert.equal(d.v, 4);
+  assert.equal(d.v, 5);
+  assert.deepEqual(d.episodes, {});
   assert.deepEqual([d.talks, d.heard, d.checks, d.sounds], [{}, {}, {}, null]);
   assert.equal(d.course!.n, 1);
   assert.deepEqual(d.history, []);
@@ -103,4 +104,10 @@ test("v2: the course gets a number and an empty history; a later course is numbe
   assert.equal(later.history[0].n, 1);
   assert.equal(later.course!.n, 2);
   assert.equal(later.phrases.p.stepId, "s1");            // a sentence may still point at a step of a finished course
+});
+
+test("v5: a sentence that points at a removed story loses the pointer but stays", () => {
+  const d = repair({ v: 5, episodes: {}, phrases: { p: { id: "p", en: "We got lost in Taipei.", src: "episode", episodeId: "gone", seen: true } } });
+  assert.equal(d.phrases.p.episodeId, undefined);
+  assert.equal(d.phrases.p.src, "episode");
 });

@@ -8,7 +8,7 @@ import { matchWords } from "../select";
 import { HeardWords, Icon, MicButtons, Spk, VoiceCompare, WordDrill } from "./parts";
 
 export function RetryView() {
-  const { phrases, scenes, course } = useData(), steps = course ? course.steps : [];
+  const { phrases, scenes, course, episodes } = useData(), steps = course ? course.steps : [];
   const q = quiz.use();
   if (!ui.quizMode) ui.quizMode = openErr(phrases).length || !ownPhrases(phrases).length ? "mistake" : "bank";
   const asOwn = ui.quizMode === "bank", open = asOwn ? openOwn(phrases) : openErr(phrases);
@@ -33,7 +33,8 @@ export function RetryView() {
 
   const stepNo = m.stepId ? steps.findIndex((x) => x.id === m.stepId) + 1 : 0;
   const scene = m.sceneId ? scenes.find((x) => x.id === m.sceneId) : undefined;
-  const tag = asOwn ? (scene ? "場面：" + scene.title : stepNo ? "ステップ" + stepNo + " " + steps[stepNo - 1].title : "自分の文") : (m.err ? m.err.cat : "");
+  const ep = m.episodeId ? episodes.find((x) => x.id === m.episodeId) : undefined;
+  const tag = asOwn ? (scene ? "場面：" + scene.title : ep ? "ネタ：" + ep.title : stepNo ? "ステップ" + stepNo + " " + steps[stepNo - 1].title : "自分の文") : (m.err ? m.err.cat : "");
   const d = quiz.dispatch;
   return <>
     <h2>言い直し</h2>{tabs}

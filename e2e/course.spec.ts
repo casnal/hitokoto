@@ -20,7 +20,7 @@ const nextPlan = { course: Array.from({ length: 10 }, (_, i) => ({ title_ja: "�
 
 test("finishing the last step offers the next course, built from how this one went", async ({ page, context }) => {
   const errs = watchErrors(page);
-  const fake = await fakeClaude(context, { plan: nextPlan, review: { summary_ja: "よくできました。", good_ja: [], mistakes: [], new_facts_ja: [], recap_ja: "話しました。", partner_memory_en: [], retries: [] } });
+  const fake = await fakeClaude(context, { plan: nextPlan, review: { summary_ja: "よくできました。", good_ja: [], mistakes: [], new_facts_ja: [], recap_ja: "話しました。", partner_memory_en: [], retries: [], stories: [] } });
   await seed(page, almostDone());
   await page.goto("/");
   await expect(page.getByText("あなたのコース 1　1 / 2")).toBeVisible();
@@ -49,7 +49,7 @@ test("finishing the last step offers the next course, built from how this one we
   expect(user).toContain("- I lead the engineering team.");
 
   const d = await stored(page);
-  expect(d.meta).toEqual({ v: 4 });
+  expect(d.meta).toEqual({ v: 5 });
   expect(d.course).toMatchObject({ n: 2 });
   expect(d.history).toHaveLength(1);
   expect(d.history[0]).toMatchObject({ n: 1, steps: [{ passed: true }, { passed: true }] });

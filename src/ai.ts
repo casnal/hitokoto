@@ -41,6 +41,7 @@ export const ReviewSchema = z.object({
   recap_ja: z.string(),
   partner_memory_en: z.array(z.string()),
   retries: z.array(z.object({ index: z.number(), status: z.enum(["ok", "again", "not_used"]) })),
+  stories: z.array(z.object({ index: z.number(), status: z.enum(["told", "partly", "not_told"]) })),
 });
 export const PlanSchema = z.object({
   course: z.array(z.object({ title_ja: z.string(), goal_ja: z.string(), situation_en: z.string() })),
@@ -63,6 +64,16 @@ export const CheckSchema = z.object({
 export const SoundSchema = z.object({
   sounds: z.array(z.object({ label_ja: z.string(), examples: z.array(z.string()), tip_ja: z.string(), drill: z.array(z.object({ en: z.string(), ja: z.string() })) })),
 });
+export const EpisodeSchema = z.object({
+  title_ja: z.string(),
+  tags: z.array(z.enum(["自己紹介", "仕事", "雑談", "旅行", "趣味", "家族・くらし"])),
+  one_line: z.object({ en: z.string(), ja: z.string() }),
+  story: z.array(z.object({ en: z.string(), ja: z.string() })),
+  keywords: z.array(z.string()),
+  questions: z.array(z.object({ q_en: z.string(), q_ja: z.string(), a_en: z.string(), a_ja: z.string() })),
+  facts_ja: z.array(z.string()),
+});
+export const RetellSchema = z.object({ conveyed: z.boolean(), got_ja: z.array(z.string()), missing_ja: z.array(z.string()), note_ja: z.string() });
 export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
 export const PingSchema = z.object({ ok: z.boolean() });
 

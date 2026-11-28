@@ -1,5 +1,5 @@
 // Pure views onto the data: no storage, no React.
-import type { Heard, Level, Phrase, Step } from "./types";
+import type { Episode, Heard, Level, Phrase, Step } from "./types";
 
 export const withErr = (ps: Phrase[]) => ps.filter((p) => p.err);                    // the mistake notebook
 export const openErr = (ps: Phrase[]) => withErr(ps).filter((p) => !p.mastered);
@@ -88,4 +88,15 @@ export const countWords = (text: string) => (isEnglish(text) ? wordsOf(text).len
 export function checkDue(lastAt: number | null, convs: number, everyDays: number, now = Date.now()): boolean {
   if (!everyDays) return false;
   return lastAt == null ? convs >= 3 : now - lastAt >= everyDays * 86400000;
+}
+
+/* ---------- stories ---------- */
+/**
+ * Stories to offer in a conversation: prepared ones whose tags suit it (any tag when `tags` is empty), told least
+ * often and longest ago first. A story told in the last day is held back so the same one does not come up every time.
+ */
+export function pickEpisodes(eps: Episode[], tags: readonly string[], n: number, now = Date.now()): Episode[] {
+  const suits = (e: Episode) => !tags.length || e.tags.some((t) => tags.includes(t));
+  return eps.filter((e) => e.ready && suits(e) && !(e.toldAt && now - e.toldAt < 86400000))
+    .sort((a, b) => a.told - b.told || (a.toldAt || 0) - (b.toldAt || 0) || a.at - b.at).slice(0, n);
 }

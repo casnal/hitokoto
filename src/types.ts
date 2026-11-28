@@ -1,12 +1,12 @@
-// The learner's data (data version 4). `Store` is all of it as one object: the shape of a backup file and the input and
+// The learner's data (data version 5). `Store` is all of it as one object: the shape of a backup file and the input and
 // output of migration (data.ts). In the database the same records live in tables and single-row values (db.ts).
 
-export type PhraseSrc = "course" | "scene" | "mistake";
+export type PhraseSrc = "course" | "scene" | "episode" | "mistake";
 export interface PhraseErr { said: string; reason: string; cat: string; count: number; at: number; first: number; context: string }
 /** One sentence the learner practises. Origin is `src`; `err` appears once it has been said wrongly; progress lives here only. */
 export interface Phrase {
   id: string; en: string; ja: string; src: PhraseSrc;
-  stepId?: string; sceneId?: string; err?: PhraseErr;
+  stepId?: string; sceneId?: string; episodeId?: string; err?: PhraseErr;
   seen: boolean; ok: number; mastered: boolean; quizAt: number; tryAt: number; at: number;
 }
 export interface Partner { name: string; ja: string }
@@ -16,6 +16,16 @@ export interface Course { n: number; made: number; steps: Step[]; doneAt?: numbe
 export interface Scene {
   id: string; kind: "past" | "future"; text: string; want: string; title: string; goal: string; situation: string;
   ready: boolean; tries: number; passed: boolean; at: number; partner?: Partner;
+}
+/**
+ * A story from the learner's own life, written in Japanese, turned into something they can tell in English.
+ * Its sentences are phrases (src "episode"); `oneLine` is the one-sentence version for a passing mention.
+ */
+export interface Episode {
+  id: string; text: string; title: string; tags: string[]; ready: boolean; level: number;
+  oneLine: { en: string; ja: string }; keywords: string[]; questions: { q: string; qJa: string; a: string; aJa: string }[];
+  /** times practised by retelling, and times told in a conversation */
+  retells: number; told: number; at: number; toldAt?: number;
 }
 export interface Person { id: string; name: string; ja: string; memory: string[]; last: string; meets: number; at: number }
 export interface Fact { id: string; text: string; src: "talk" | "fix"; at: number }
@@ -39,5 +49,5 @@ export interface SoundReport { at: number; based: number; sounds: { label: strin
 export interface Store {
   v: number; profile: Profile; stats: Stats; level: Level; usage: Usage;
   phrases: Record<string, Phrase>; course: Course | null; history: Course[];
-  talks: Record<string, TalkLog>; heard: Record<string, Heard>; checks: Record<string, Check>; sounds: SoundReport | null; scenes: Record<string, Scene>; people: Record<string, Person>;
+  talks: Record<string, TalkLog>; heard: Record<string, Heard>; checks: Record<string, Check>; sounds: SoundReport | null; scenes: Record<string, Scene>; people: Record<string, Person>; episodes: Record<string, Episode>;
 }

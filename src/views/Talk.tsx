@@ -2,6 +2,7 @@ import { useState } from "react";
 import { CATEGORIES, HELPERS, LEVELS, PROFILE, PROFILE_ITEMS } from "../content";
 import { useData, type Data } from "../data-context";
 import { addReviewFact, addScene, deletePerson, deleteScene, makePlan, prepareScene, removeFact, saveProfileFields } from "../logic";
+import { EpisodesSection, StoryPractice } from "./Episodes";
 import { checkDue, levelOf, ownPhrases } from "../select";
 import { micOK, say, synthOK } from "../speech";
 import { emit, key, saveSettings, settings, shortDate, ui } from "../state";
@@ -56,6 +57,8 @@ function Start() {
     </div>}
     <CourseCard />
     <ScenesSection />
+    <EpisodesSection />
+    <StoryPractice />
     {people.length > 0 && <div className="stack" style={{ gap: 10 }}>
       <h2>続きから話す</h2>
       <p className="tip">前に話した相手は、あなたのことを覚えています。</p>
@@ -382,6 +385,7 @@ function Review({ s }: { s: Extract<TalkState, { tag: "reviewed" }> }) {
   else if (r.level && r.level.to < r.level.from) notes.push("次の会話は、相手がもう少しやさしく話します（レベル " + r.level.from + " → " + r.level.to + "）。");
   else if (r.level && r.level.almost) notes.push("この調子でもう1回話せたら、レベルが上がります。");
   if (person) notes.push(person.name + " とは「続きから話す」でまた会えます。");
+  (r.stories || []).forEach((x) => notes.push(x.status === "told" ? "話のネタ「" + x.title + "」を話せました。" : "話のネタ「" + x.title + "」は途中まで話せました。次は最後まで話してみましょう。"));
   const ms = r.ids.map(phraseById).filter((m) => !!m && !!m.err);
   return <>
     <div className="stack" style={{ gap: 6 }}><h2>ふり返り</h2><div className="tip">{t.scene}</div></div>

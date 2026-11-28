@@ -29,6 +29,7 @@ export const ui = {
   editProfile: false,
   plan: { busy: false, err: "", sel: null as string | null, open: false, past: false },
   scene: { adding: false, busyId: "", err: "", open: "" },
+  episode: { adding: false, busyId: "", err: "", open: "", practise: "", facts: null as { id: string; list: string[] } | null },
   fix: { id: "", busy: false, err: "" },
   sounds: { busy: false, err: "" },
   quizMode: "" as "" | "mistake" | "bank",
