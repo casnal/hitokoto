@@ -1,0 +1,19 @@
+# Small, regular updates. CI (type check, lint, unit and end-to-end tests) decides whether a PR is safe to take.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Tokyo }
+    open-pull-requests-limit: 5
+    groups:
+      # minor and patch releases in one PR a week; each major release gets its own PR
+      minor-and-patch:
+        update-types: [minor, patch]
+    commit-message: { prefix: "deps" }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday, time: "06:00", timezone: Asia/Tokyo }
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message: { prefix: "ci" }

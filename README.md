@@ -81,6 +81,10 @@ ESLint ではなく Oxlint を使っている。typescript-eslint が TypeScript
 
 ルールは `.oxlintrc.json` に、不具合につながる種類だけを入れている（既定のルール群は切ってある）。増やすときも、見た目の好みではなく、このコードで実際に起きうる不具合を防ぐものに限る。
 
+## 依存の更新
+
+Dependabot（`.github/dependabot.yml`）が毎週月曜に PR を出す。npm はマイナーとパッチを1つの PR にまとめ、メジャーは個別。GitHub Actions のバージョンも同じ。CI が通った PR は取り込んでよい。メジャーは変更点を確かめてから。
+
 ## データを変えるとき
 
 `src/types.ts` の型を変え、`src/data.ts` の `VERSION` を上げて `migrate()` に変換を足し、`test/data.test.ts` に旧形式のサンプルを加える。移行前のデータは端末に残る（版1は `hitokoto-data-v1`、localStorage 時代のデータは `hitokoto-data-moved-to-idb`）。
