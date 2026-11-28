@@ -50,6 +50,7 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 
 - 既存の画面は `src/styles.css`（素のCSS）。新しく置き換えた部品だけ Tailwind で書く。
 - `src/app.css` で `styles.css` を Tailwind のユーティリティより下のレイヤーに置いているので、ユーティリティを付ければ必ず勝つ。Tailwind の初期化CSS（preflight）は読み込まない。枠線を引くときは `border border-solid` と書く。
+- 文字の強弱は太さではなくサイズでつける。太字はアプリ名（最大の文字）だけ。目安は、ラベル 0.8 / 補足 0.85 / 本文 1 / 強調 1.15 / 見出し 1.35 / 問いかけ 1.5（rem）。`<b>` を使っても太くはならない。
 - 配色は `styles.css` の先頭のCSS変数を変える。shadcn のトークン（`--color-primary` など）は `app.css` でその変数を参照している。
 - 部品を増やすときは `src/components/ui/` に置く。採用しているのは、取り消せない操作の確認（Alert Dialog）、下から出る一覧やフォーム（Drawer）、長いフォーム（Sheet）、一時的な通知（Sonner）、進み具合（Progress）。
 

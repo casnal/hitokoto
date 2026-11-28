@@ -17,5 +17,5 @@ export function DrawerContent({ className, children, ...props }: ComponentProps<
     </Primitive.Portal>
   );
 }
-export const DrawerTitle = ({ className, ...props }: ComponentProps<typeof Primitive.Title>) => <Primitive.Title className={cn("text-[1.1rem] font-bold", className)} {...props} />;
+export const DrawerTitle = ({ className, ...props }: ComponentProps<typeof Primitive.Title>) => <Primitive.Title className={cn("text-[1.35rem] font-medium leading-snug", className)} {...props} />;
 export const DrawerDescription = ({ className, ...props }: ComponentProps<typeof Primitive.Description>) => <Primitive.Description className={cn("text-[.85rem] text-muted-foreground", className)} {...props} />;

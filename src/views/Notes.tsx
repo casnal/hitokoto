@@ -29,7 +29,7 @@ export function NotesView() {
           </button>
         ))}
       </div>
-      <div className="insight"><b>{(n.cat ? "" : "いちばん多いのは") + "「" + focus + "」" + (n.cat ? "" : "です") + "　"}</b>{CAT_TIPS[focus] || ""}</div>
+      <div className="insight"><b>{(n.cat ? "" : "いちばん多いのは") + "「" + focus + "」" + (n.cat ? "" : "です")}</b>{CAT_TIPS[focus] || ""}</div>
     </div>
     <div className="row" style={{ justifyContent: "space-between" }}>
       <h3>{(n.cat ? "「" + n.cat + "」 " : "すべて ") + list.length + "件"}</h3>

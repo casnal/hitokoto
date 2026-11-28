@@ -18,6 +18,6 @@ export function AlertDialogContent({ className, children, ...props }: ComponentP
     </Primitive.Portal>
   );
 }
-export const AlertDialogTitle = ({ className, ...props }: ComponentProps<typeof Primitive.Title>) => <Primitive.Title className={cn("text-[1.1rem] font-bold", className)} {...props} />;
+export const AlertDialogTitle = ({ className, ...props }: ComponentProps<typeof Primitive.Title>) => <Primitive.Title className={cn("text-[1.35rem] font-medium leading-snug", className)} {...props} />;
 export const AlertDialogDescription = ({ className, ...props }: ComponentProps<typeof Primitive.Description>) => <Primitive.Description asChild {...props}><div className={cn("flex flex-col gap-2 text-[.9rem] text-muted-foreground", className)}>{props.children}</div></Primitive.Description>;
 export const AlertDialogFooter = ({ className, ...props }: ComponentProps<"div">) => <div className={cn("mt-1 flex gap-2", className)} {...props} />;

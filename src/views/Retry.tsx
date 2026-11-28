@@ -42,8 +42,8 @@ export function RetryView() {
       {q.tag === "learn" ? <>
         {/* first meeting with one's own sentence: listen and copy before being asked to recall it */}
         <h3>まず聞いて、まねして言ってみよう</h3>
-        <div style={{ fontSize: "1.1rem", fontWeight: 700 }}>{m.ja}</div>
-        <div className="correct" lang="en" style={{ fontSize: "1.35rem" }}><span>{m.en}</span></div>
+        <div className="prompt-ja learn">{m.ja}</div>
+        <div className="correct" lang="en" style={{ fontSize: "1.5rem" }}><span>{m.en}</span></div>
         {synthOK && <div className="row">
           <button className="btn" onClick={() => say(m.en)}><Icon name="speaker" />聞く</button>
           <button className="btn" onClick={() => say(m.en, { slow: true })}><Icon name="slow" />ゆっくり</button>
@@ -51,7 +51,7 @@ export function RetryView() {
         <button className="btn primary" onClick={copied}>3回まねして言えた → 次へ</button>
       </> : <>
         <h3>これを英語で言うと？</h3>
-        <div style={{ fontSize: "1.3rem", fontWeight: 700, lineHeight: 1.45 }}>{m.ja}</div>
+        <div className="prompt-ja">{m.ja}</div>
         {q.tag === "result" ? <>
           {!q.gaveUp && <div className="said">{q.answer}</div>}
           <div className={q.ok ? "good-list" : "insight"}>

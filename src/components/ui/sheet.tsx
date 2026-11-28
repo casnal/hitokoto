@@ -18,5 +18,5 @@ export function SheetContent({ className, children, ...props }: ComponentProps<t
     </Primitive.Portal>
   );
 }
-export const SheetTitle = ({ className, ...props }: ComponentProps<typeof Primitive.Title>) => <Primitive.Title className={cn("text-[1.15rem] font-bold", className)} {...props} />;
+export const SheetTitle = ({ className, ...props }: ComponentProps<typeof Primitive.Title>) => <Primitive.Title className={cn("text-[1.35rem] font-medium leading-snug", className)} {...props} />;
 export const SheetDescription = ({ className, ...props }: ComponentProps<typeof Primitive.Description>) => <Primitive.Description className={cn("text-[.85rem] text-muted-foreground", className)} {...props} />;
