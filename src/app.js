@@ -19,6 +19,48 @@ const CAT_TIPS = {
   "不自然な言い方": "通じるけれど、もっと自然な言い方がある表現です。お手本を聞いてまねしましょう。",
   "発音": "マイクに別の単語として聞き取られました。お手本を聞いて、ゆっくりはっきり言ってみましょう。",
 };
+// Everything here is optional. `en` is how the field is described to the AI.
+const PROFILE = [
+  { sec: "基本", items: [
+    { k: "name", label: "呼ばれたい名前", ph: "例：Ken", en: "wants to be called" },
+    { k: "age", label: "年齢・年代", ph: "例：40代", en: "age" },
+    { k: "gender", label: "性別", ph: "", en: "gender" },
+    { k: "from", label: "出身", ph: "例：福岡", en: "hometown" },
+  ] },
+  { sec: "家族・くらし", items: [
+    { k: "family", label: "家族構成", ph: "例：妻、小学生の娘が2人", en: "family" },
+    { k: "pets", label: "ペット", ph: "例：柴犬のモモ", en: "pets" },
+    { k: "home", label: "いま住んでいる場所", ph: "例：横浜", en: "lives in" },
+    { k: "lived", label: "住んだことがある場所", ph: "例：大阪に5年、シンガポールに2年", en: "has lived in" },
+  ] },
+  { sec: "仕事", items: [
+    { k: "company", label: "会社・業種", ph: "例：SaaSのスタートアップ、社員50人", en: "company / industry" },
+    { k: "role", label: "役職", ph: "例：CTO", en: "job title" },
+    { k: "job", label: "仕事の内容", ph: "例：開発チームのマネジメント、採用、技術選定", en: "what they do at work" },
+    { k: "workEnglish", label: "仕事で英語を使う相手・場面", ph: "例：海外のベンダーとの打ち合わせ、カンファレンス", en: "where they need English at work" },
+  ] },
+  { sec: "好きなこと", items: [
+    { k: "hobby", label: "趣味", ph: "例：登山、料理", en: "hobbies" },
+    { k: "likes", label: "好きなもの（食べ物・音楽・スポーツ・作品など）", ph: "例：ラーメン、F1、SF小説", en: "likes" },
+    { k: "weekend", label: "休日の過ごし方", ph: "例：子どもと公園、ジム", en: "typical weekend" },
+  ] },
+  { sec: "旅行・これから", items: [
+    { k: "been", label: "行ったことがある国・場所", ph: "例：台湾、ハワイ", en: "has travelled to" },
+    { k: "trip", label: "行きたい国・場所", ph: "例：ロンドン、北欧", en: "wants to visit" },
+    { k: "goal", label: "英語でできるようになりたいこと", ph: "例：来年の海外カンファレンスで雑談と自己紹介", en: "English goal" },
+  ] },
+  { sec: "そのほか", items: [
+    { k: "memo", label: "自由メモ", ph: "何でも。話したい相手、苦手な場面など", en: "note from the learner", max: 400 },
+  ] },
+];
+const PROFILE_ITEMS = PROFILE.flatMap((s) => s.items);
+const profileFilled = (p) => PROFILE_ITEMS.some((f) => p && p[f.k]) || ((p && p.learned) || []).length > 0;
+// The learner's profile as lines for a prompt.
+function profileLines(p) {
+  const out = PROFILE_ITEMS.filter((f) => p[f.k]).map((f) => `- ${f.en}: ${clip(p[f.k], f.max || 160)}`);
+  (p.learned || []).forEach((x) => out.push("- " + clip(x, 120)));
+  return out;
+}
 const START_LINE = "(Start the scene now with your first line.)";
 
 /* ---------- small helpers ---------- */
@@ -55,7 +97,7 @@ const clip = (s, n) => String(s == null ? "" : s).slice(0, n);
 
 /* ---------- data kept on this device ---------- */
 const K = { store: "hitokoto-data", settings: "hitokoto-settings", key: "hitokoto-api-key", talk: "hitokoto-talk" };
-const store = Object.assign({ profile: { job: "", hobby: "", trip: "", memo: "" }, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {} }, lsGet(K.store) || {});
+const store = Object.assign({ profile: {}, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {} }, lsGet(K.store) || {});
 const settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus" }, lsGet(K.settings) || {});
 let apiKey = (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })();
 const save = () => lsSet(K.store, store);
@@ -180,13 +222,13 @@ function pickTargets() {
   return openMistakes().sort((a, b) => (a.tryAt || 0) - (b.tryAt || 0) || (b.count || 1) - (a.count || 1)).slice(0, 3);
 }
 function rulesFor(cat, targets) {
-  const p = store.profile;
-  const about = [p.job && "job: " + clip(p.job, 120), p.hobby && "hobbies / likes: " + clip(p.hobby, 120), p.trip && "places they want to visit: " + clip(p.trip, 120), p.memo && "note from the learner: " + clip(p.memo, 200)].filter(Boolean);
+  const about = profileLines(store.profile);
   const recent = (store.stats.scenes || []).slice(-4);
   return `You are role-playing a spoken English conversation with a Japanese adult learner, inside a practice app.
 Learner: an absolute beginner at SPEAKING (cannot build sentences yet), but understands some simple spoken English. They answer by voice through speech recognition, so their lines arrive without reliable spelling, capitalization or punctuation; guess kindly when a word looks misheard. Your reply_en is read aloud by a text-to-speech voice.
-About the learner (background facts to make the scene personal):
-${about.length ? about.map((a) => "- " + a).join("\n") : "- (nothing given yet)"}
+About the learner (true facts about their real life, some in Japanese):
+${about.length ? about.join("\n") : "- (nothing given yet)"}
+How to use these facts: a beginner learns fastest by talking about their own life, so build the scene and your questions around one or two of these facts each time, in a way that makes the learner say them in English (their work, family, where they live, what they like). Pick different facts in different conversations. Never recite the profile back, and never ask about something the profile shows is not part of their life.
 
 Conversation type: ${cat.en}
 Invent ONE specific, realistic scene of this type that fits this learner, and play the other person in it.${recent.length ? "\nChoose a scene different from these recent ones: " + recent.map((s) => "「" + clip(s, 60) + "」").join(" ") : ""}
@@ -289,8 +331,13 @@ For each mistake:
 Also:
 - good_ja: 1 or 2 concrete things the learner did well, each one short Japanese sentence
 - summary_ja: one encouraging Japanese sentence about this conversation
+- new_facts_ja: up to 3 facts about the learner's real life that they revealed in this conversation and that are not already in their known profile, each as one short Japanese phrase (for example 「先週末に長野で登山をした」). Only real-life facts, not things invented to play the scene; when unsure, leave it empty.
 - retries: one entry per past expression listed by the user, by its index. status "ok" if the learner said it (or an equally correct version) correctly this time, "again" if they tried and it was still wrong, "not_used" otherwise. Empty when none are listed.`;
+  const known = profileLines(store.profile);
   const user = `Scene: ${clip(talk.scene, 200)}
+
+Known profile of the learner:
+${known.length ? known.join("\n") : "- (empty)"}
 
 Transcript (P = partner, L = learner):
 ${lines}
@@ -312,7 +359,9 @@ ${targets.map((m, i) => `[${i}] "${clip(m.correct, 120)}" (${clip(m.ja, 80)})`).
   }
 }
 function applyReview(data, targets) {
-  const now = Date.now(), out = { summary: clip(data.summary_ja, 200), good: [], ids: [], retries: [] };
+  const now = Date.now(), out = { summary: clip(data.summary_ja, 200), good: [], ids: [], retries: [], facts: [] };
+  const have = new Set(store.profile.learned || []);
+  out.facts = (data.new_facts_ja || []).slice(0, 3).map((f) => clip(f, 120).trim()).filter((f) => f && !have.has(f));
   out.good = (data.good_ja || []).slice(0, 2).map((g) => clip(g, 120)).filter(Boolean);
   const touched = new Set();
   (data.mistakes || []).slice(0, 8).forEach((x, i) => {
@@ -359,31 +408,37 @@ function mistakeCard(m, opts = {}) {
   return card;
 }
 function profileCard() {
-  const p = store.profile, filled = p.job || p.hobby || p.trip || p.memo;
+  const p = store.profile, filled = profileFilled(p);
   if (filled && !editProfile) {
+    const n = PROFILE_ITEMS.filter((f) => p[f.k]).length;
     return el("div", { class: "card" },
-      el("div", { class: "row", style: "justify-content:space-between" }, el("h3", null, "あなたのこと（会話の話題になります）"),
-        el("button", { class: "btn ghost small", onclick: () => { editProfile = true; renderTalk(); } }, "変える")),
-      p.job ? el("div", { class: "me-line" }, el("span", null, "仕事"), p.job) : null,
-      p.hobby ? el("div", { class: "me-line" }, el("span", null, "好きなこと"), p.hobby) : null,
-      p.trip ? el("div", { class: "me-line" }, el("span", null, "行きたい場所"), p.trip) : null,
-      p.memo ? el("div", { class: "me-line" }, el("span", null, "メモ"), p.memo) : null);
+      el("div", { class: "row", style: "justify-content:space-between" }, el("h3", null, "あなたのこと（" + n + " / " + PROFILE_ITEMS.length + " 項目）"),
+        el("button", { class: "btn ghost small", onclick: () => { editProfile = true; renderTalk(); } }, "見る・変える")),
+      el("p", { class: "tip" }, "AIはこの内容から毎回1〜2個を選んで、あなたが自分のことを英語で話す場面を作ります。項目が多いほど、話題が広がります。"),
+      PROFILE_ITEMS.filter((f) => p[f.k]).slice(0, 4).map((f) => el("div", { class: "me-line" }, el("span", null, f.label), p[f.k])),
+      n > 4 ? el("div", { class: "tip" }, "ほか " + (n - 4) + " 項目") : null,
+      (p.learned || []).length ? el("div", { class: "tip" }, "会話から追加：" + p.learned.length + " 件") : null);
   }
-  const f = (id, label, ph, val, max) => el("div", { class: "field" }, el("label", { for: id }, label),
-    el("input", { id, type: "text", maxlength: String(max), placeholder: ph, value: val || "", autocomplete: "off" }));
-  return el("div", { class: "card" },
+  const card = el("div", { class: "card" },
     el("h2", null, "あなたのことを教えてください"),
-    el("p", { class: "tip" }, "ここに書いた内容をもとに、AIがあなたの仕事や趣味に合った場面を作ります。日本語でOK。空欄があってもかまいません。"),
-    f("pf-job", "仕事", "例：病院の受付、営業、エンジニア", p.job, 120),
-    f("pf-hobby", "趣味・好きなこと", "例：登山、韓国ドラマ、料理", p.hobby, 120),
-    f("pf-trip", "行きたい国・場所", "例：ハワイ、ロンドン", p.trip, 120),
-    f("pf-memo", "そのほか（話したい相手や目標など）", "例：来年の出張で自己紹介したい", p.memo, 200),
-    el("div", { class: "row" },
-      el("button", { class: "btn primary wide", onclick: () => {
-        store.profile = { job: $("#pf-job").value.trim(), hobby: $("#pf-hobby").value.trim(), trip: $("#pf-trip").value.trim(), memo: $("#pf-memo").value.trim() };
-        save(); editProfile = false; renderTalk();
-      } }, "保存する"),
-      filled ? el("button", { class: "btn wide", onclick: () => { editProfile = false; renderTalk(); } }, "やめる") : null));
+    el("p", { class: "tip" }, "すべて任意です。日本語でOK。書いた内容はこのスマホに保存され、会話を作るときにだけClaudeに送られます。初心者がいちばん早く話せるようになるのは「自分のこと」なので、ここが会話の材料になります。"));
+  PROFILE.forEach((sec) => {
+    card.append(el("h3", null, sec.sec));
+    sec.items.forEach((f) => card.append(el("div", { class: "field" }, el("label", { for: "pf-" + f.k }, f.label),
+      el("input", { id: "pf-" + f.k, type: "text", maxlength: String(f.max || 160), placeholder: f.ph, value: p[f.k] || "", autocomplete: "off" }))));
+  });
+  if ((p.learned || []).length) {
+    card.append(el("h3", null, "会話から追加されたこと"));
+    p.learned.forEach((x) => card.append(el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("span", { class: "me-line" }, x),
+      el("button", { class: "btn ghost small", "aria-label": "消す", onclick: () => { p.learned = p.learned.filter((y) => y !== x); save(); renderTalk(); } }, "消す"))));
+  }
+  card.append(el("div", { class: "row" },
+    el("button", { class: "btn primary wide", onclick: () => {
+      PROFILE_ITEMS.forEach((f) => { const v = $("#pf-" + f.k).value.trim(); if (v) p[f.k] = v; else delete p[f.k]; });
+      save(); editProfile = false; renderTalk(); window.scrollTo({ top: 0 });
+    } }, "保存する"),
+    filled ? el("button", { class: "btn wide", onclick: () => { editProfile = false; renderTalk(); window.scrollTo({ top: 0 }); } }, "やめる") : null));
+  return card;
 }
 function renderStart(root) {
   if (!apiKey) root.append(el("div", { class: "card" },
@@ -468,6 +523,11 @@ function renderReview(root) {
   if (r.retries.length) root.append(el("div", { class: "card" }, el("h3", null, "前に間違えた表現"),
     r.retries.map((x) => { const m = store.mistakes[x.id]; if (!m) return null;
       return el("div", { class: "me-line" }, el("span", null, x.ok ? (m.mastered ? "克服！" : "言えた") : "もう一度"), m.correct); })));
+  if (r.facts && r.facts.length) root.append(el("div", { class: "card" }, el("h3", null, "会話から分かったあなたのこと"),
+    el("p", { class: "tip" }, "追加すると、次からの会話の話題になります。"),
+    r.facts.map((f) => el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("span", { class: "me-line" }, f),
+      (store.profile.learned || []).includes(f) ? el("span", { class: "tag done" }, "追加済み")
+        : el("button", { class: "btn small", onclick: () => { store.profile.learned = [...(store.profile.learned || []), f].slice(-40); save(); renderTalk(); } }, "追加")))));
   const ms = r.ids.map((id) => store.mistakes[id]).filter(Boolean);
   root.append(el("h3", null, ms.length ? "今回の間違い " + ms.length + "件（ノートに記録しました）" : "今回の間違い"));
   if (ms.length) ms.forEach((m) => root.append(mistakeCard(m)));
@@ -627,7 +687,7 @@ async function importBackup(file) {
     const d = j && j.app === "hitokoto" && j.data;
     if (!d || typeof d.mistakes !== "object") throw new Error("format");
     for (const [id, m] of Object.entries(d.mistakes)) if (m && m.correct && (!store.mistakes[id] || (m.at || 0) > (store.mistakes[id].at || 0))) store.mistakes[id] = m;
-    if (d.profile && !(store.profile.job || store.profile.hobby || store.profile.trip || store.profile.memo)) store.profile = Object.assign({ job: "", hobby: "", trip: "", memo: "" }, d.profile);
+    if (d.profile && !profileFilled(store.profile)) store.profile = d.profile;
     if (d.stats) {
       store.stats.days = [...new Set([...(d.stats.days || []), ...store.stats.days])].sort().slice(-365);
       store.stats.convs = Math.max(store.stats.convs || 0, d.stats.convs || 0);

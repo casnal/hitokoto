@@ -34,6 +34,7 @@ export const ReviewSchema = z.object({
     reason_ja: z.string(),
     category: z.enum(CATS),
   })),
+  new_facts_ja: z.array(z.string()),
   retries: z.array(z.object({ index: z.number(), status: z.enum(["ok", "again", "not_used"]) })),
 });
 export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
