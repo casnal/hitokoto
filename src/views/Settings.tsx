@@ -4,8 +4,8 @@ import { MODELS, type ModelKey } from "../ai";
 import { CHECK_INTERVALS, LEVELS } from "../content";
 import { useData } from "../data-context";
 import { useLiveQuery } from "dexie-react-hooks";
-import { db } from "../db";
-import { applyImport, canShareBackup, deleteCourse, deleteTranscripts, exportBackup, importBackup, shareBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
+import { db, undoAt } from "../db";
+import { applyImport, canShareBackup, deleteCourse, deleteTranscripts, importBackup, lastSaved, restorePrevious, saveBackup, saveDue, shareBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
 import { levelOf, ownPhrases } from "../select";
 import { promptInstall, standalone } from "../pwa";
 import { micOK, synthOK } from "../speech";
@@ -16,12 +16,16 @@ import { setTheme } from "../theme";
 import { Confirm } from "./parts";
 
 
+const when = (t: number) => { const d = new Date(t); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+
 export function SettingsView() {
   const d = useData(), own = ownPhrases(d.phrases);
   const transcripts = useLiveQuery(() => db.transcripts.count());
   const s = ui.set, lv = levelOf(d.level), usd = usageUsd(d.usage), plan = ui.plan, steps = d.course ? d.course.steps : [];
   const [keyInput, setKeyInput] = useState("");
   const file = useRef<HTMLInputElement>(null);
+  const saved = lastSaved(), undo = undoAt(), share = canShareBackup();
+  const due = saveDue(saved, Object.keys(d.phrases).length > 0 || d.stats.convs > 0);
   const saveKey = () => {
     const v = keyInput.trim();
     if (!v) { s.keyOk = false; s.keyMsg = "キーを貼りつけてください。"; emit(); return; }
@@ -110,7 +114,7 @@ export function SettingsView() {
             <li>消えるもの：このコースのステップと達成の記録（{steps.filter((x) => x.passed).length} / {steps.length}）、まだ練習していない文</li>
             <li>残るもの：新しいコースにも出てくる文の進み具合、練習済みの文（ステップなしの「自分の文」になります）、まちがいノート、登録した場面、プロフィール{d.history.length > 0 ? "、修了したコース" : ""}</li>
             <li>いまのプロフィールから同じ番号のコースを作ります。1分ほどかかり、ふり返り用のモデルを1回使います。</li>
-            <li>元には戻せません。残したい場合は、先に「書き出す」でバックアップを取ってください。</li>
+            <li>元には戻せません。残したい場合は、先に「データの管理」で保存しておいてください。</li>
           </ul>
         </Confirm>
         <Confirm title={"コース " + d.course.n + " を削除しますか？"} action="削除する" onConfirm={() => void deleteCourse()}
@@ -118,7 +122,7 @@ export function SettingsView() {
           <ul className="plain">
             <li>消えるもの：このコースのステップと達成の記録（{steps.filter((x) => x.passed).length} / {steps.length}）、まだ練習していない文</li>
             <li>残るもの：練習済みの文（ステップなしの「自分の文」になります）、まちがいノート、登録した場面、プロフィール{d.history.length > 0 ? "、修了したコース" : ""}</li>
-            <li>元には戻せません。残したい場合は、先に「書き出す」でバックアップを取ってください。</li>
+            <li>元には戻せません。残したい場合は、先に「データの管理」で保存しておいてください。</li>
           </ul>
         </Confirm>
       </div>
@@ -134,24 +138,40 @@ export function SettingsView() {
       <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={() => void resetUsage()}>ゼロにもどす</button>
     </div>
 
-    <div className="card">
-      <h3>バックアップ</h3>
-      <p className="tip">「読み込む」は、いまのデータをバックアップの内容に置きかえます。ノートと記録はこのスマホのブラウザの中にあります。ブラウザのデータを消すと一緒に消えるので、ときどき書き出しておくと安心です（APIキーは含まれません）。</p>
-      {canShareBackup() && <>
-        <button className="btn primary" onClick={() => void shareBackup()}>共有する（Claudeアプリなどへ送る）</button>
-        <p className="tip">共有するファイルには、プロフィール、まちがいノート、話のネタ{settings.keepTranscripts ? "、会話の全文" : ""}などがすべて入ります。送る先を確かめてから選んでください。</p>
-      </>}
-      <div className="row">
-        <button className="btn wide" onClick={() => void exportBackup()}>書き出す</button>
-        <button className="btn wide" onClick={() => file.current && file.current.click()}>読み込む</button>
-      </div>
+    <div className="card" id="data-card">
+      <h3>データの管理</h3>
+      <p className="tip">ノートと記録は、このスマホのブラウザの中だけにあります。ブラウザのデータを消したり機種を変えたりすると消えるので、ときどき保存しておくと安心です。</p>
+      <div className="kv"><span>最後に保存した日時</span><b>{saved ? when(saved) : "まだありません"}</b></div>
+      {due && <div className="err" role="status">{saved ? "前の保存から30日以上たちました。" : "まだ一度も保存していません。"}下の「{share ? "共有する" : "端末に保存"}」で保存しておきましょう。</div>}
+      <div className="kv"><span>文の数</span><b>{Object.keys(d.phrases).length} 件</b></div>
+      <div className="kv"><span>会話の回数</span><b>{d.stats.convs} 回</b></div>
+      <div className="kv"><span>会話の全文</span><b>{transcripts ?? 0} 件</b></div>
+      <div className="kv"><span>データの保護</span><b>{ui.shell.persisted === true ? "有効" : ui.shell.persisted === false ? "未設定" : "確認中"}</b></div>
+
+      <h4>保存して送る</h4>
+      {(settings.keepTranscripts || (transcripts ?? 0) > 0) && <label className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+        <input type="checkbox" id="opt-with-transcripts" checked={s.withTranscripts} onChange={(e) => { s.withTranscripts = e.target.checked; emit(); }} />
+        <span>会話の全文を含める</span>
+      </label>}
+      {share && <button className="btn primary" onClick={() => void shareBackup(s.withTranscripts)}>共有する</button>}
+      <button className={share ? "btn" : "btn primary"} onClick={() => void saveBackup(s.withTranscripts)}>端末に保存</button>
+      <p className="tip">ファイルには、プロフィール、まちがいノート、話のネタ、上達の記録{s.withTranscripts ? "、会話の全文" : ""}が入ります。APIキーは入りません。{share ? "「共有する」では、Googleドライブ、ファイル、メールなど、送り先を選べます。" : ""}</p>
+      <p className="tip">Claude Codeに見てもらうときは、ドライブなどに保存してから、置いた場所をClaude Codeに伝えてください。</p>
+
+      <h4>戻す</h4>
+      <button className="btn" onClick={() => file.current && file.current.click()}>ファイルから戻す</button>
       <input id="backup-file" ref={file} type="file" accept="application/json,.json,text/plain,.txt" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
       {!s.pending && s.backupMsg && <div className="err" role="alert">{s.backupMsg}</div>}
       <Confirm open={!!s.pending} onOpenChange={(o) => { if (!o) { s.pending = null; s.backupMsg = ""; emit(); } }} title="いまのデータと置きかえますか？" action="いまのデータと置きかえる"
         onConfirm={() => { talk.dispatch({ type: "LEAVE" }); quiz.dispatch({ type: "RESET" }); void applyImport(); }}>
         <div>{s.backupMsg}</div>
-        <div>このスマホにあるいまのデータは、バックアップの内容に置きかわります。直前の状態は端末内に1世代だけ残ります。</div>
+        <div>このスマホにあるいまのデータは、ファイルの内容に置きかわります。置きかえる前の状態は、1回分だけ「読み込む前の状態に戻す」で戻せます。</div>
       </Confirm>
+      {undo != null && <Confirm title="読み込む前の状態に戻しますか？" action="読み込む前に戻す"
+        onConfirm={() => { talk.dispatch({ type: "LEAVE" }); quiz.dispatch({ type: "RESET" }); void restorePrevious(); }}
+        trigger={<button className="btn">読み込む前の状態に戻す</button>}>
+        <div>{undo ? when(undo) + " にファイルから戻す前の状態に戻します。" : "ファイルから戻す前の状態に戻します。"}そのあとに増えた記録は消えます。</div>
+      </Confirm>}
     </div>
 
     <div className="card">
@@ -160,7 +180,7 @@ export function SettingsView() {
         <input type="checkbox" id="opt-transcripts" checked={settings.keepTranscripts} onChange={(e) => { settings.keepTranscripts = e.target.checked; saveSettings(); }} />
         <span>会話の全文を残す</span>
       </label>
-      <p className="tip">オンにすると、ふり返りを終えた会話について、やりとりの全文、AIに渡した指示、ふり返りの結果を、このスマホに新しい順に200件まで残します。アプリの改善のための記録で、バックアップに含まれます。外へは送りません。</p>
+      <p className="tip">オンにすると、ふり返りを終えた会話について、やりとりの全文、AIに渡した指示、ふり返りの結果を、このスマホに新しい順に200件まで残します。アプリの改善のための記録です。外へは送りません。保存して送るときに「会話の全文を含める」を選んだときだけ、ファイルに入ります。</p>
       <div className="kv"><span>残っている会話</span><b>{transcripts ?? 0} 件</b></div>
       {(transcripts ?? 0) > 0 && <Confirm title="会話の記録をすべて消しますか？" action="すべて消す" onConfirm={() => void deleteTranscripts()}
         trigger={<button className="btn small" style={{ alignSelf: "flex-start" }}>すべて消す</button>}>
@@ -175,7 +195,6 @@ export function SettingsView() {
         : <p className="tip">Chromeの右上のメニュー（︙）から「ホーム画面に追加」または「アプリをインストール」を選ぶと、アプリのように開けます。</p>}
       <div className="kv"><span>版</span><b>{__BUILD__}</b></div>
       <div className="kv"><span>データの保存先</span><b>IndexedDB</b></div>
-      <div className="kv"><span>データの保護</span><b>{ui.shell.persisted === true ? "有効" : ui.shell.persisted === false ? "未設定" : "確認中"}</b></div>
       <div className="kv"><span>音声認識</span><b>{micOK ? "使えます" : "使えません"}</b></div>
       <div className="kv"><span>読み上げ</span><b>{synthOK ? "使えます" : "使えません"}</b></div>
     </div>

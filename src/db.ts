@@ -9,7 +9,7 @@ export interface KV { meta: { v: number }; profile: Profile; stats: Stats; level
 const SINGLES = ["profile", "stats", "level", "usage", "course", "history", "sounds"] as const;
 /** Tables of records keyed by id. */
 const TABLES = ["phrases", "scenes", "people", "talks", "heard", "checks", "episodes", "transcripts"] as const;
-const LS = { data: "hitokoto-data", v1copy: "hitokoto-data-v1", moved: "hitokoto-data-moved-to-idb", beforeImport: "hitokoto-data-before-import" };
+const LS = { data: "hitokoto-data", v1copy: "hitokoto-data-v1", moved: "hitokoto-data-moved-to-idb", beforeImport: "hitokoto-data-before-import", beforeImportAt: "hitokoto-data-before-import-at" };
 
 class HitokotoDB extends Dexie {
   phrases!: Table<Phrase, string>;
@@ -45,6 +45,7 @@ export function kvUpdate<K extends keyof Omit<KV, "meta">>(k: K, fn: (v: KV[K]) 
 
 const lsRead = (k: string): unknown => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
 const lsWrite = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage full or blocked */ } };
+const lsDrop = (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
 
 /** Everything in the database as one object: for backups and for migrating between data versions. */
 export async function readAll(): Promise<Store> {
@@ -81,8 +82,23 @@ export async function initDb(): Promise<void> {
   }
 }
 
-/** Replace everything (restoring a backup). What was there is kept for one step of undo. */
+/** Replace everything (restoring a backup). What was there is kept for one step of undo, if the browser has room for it. */
 export async function replaceAll(next: Store): Promise<void> {
-  lsWrite(LS.beforeImport, await readAll());
+  const before = await readAll();
+  lsDrop(LS.beforeImport); lsDrop(LS.beforeImportAt);           // never leave an older copy that looks like this one
+  lsWrite(LS.beforeImport, before);
+  if (localStorage.getItem(LS.beforeImport) != null) lsWrite(LS.beforeImportAt, Date.now());
   await writeAll(next);
+}
+/** When the data kept by the last restore was replaced (0 if the copy predates the time being kept); null if there is no copy. */
+export function undoAt(): number | null {
+  try { if (localStorage.getItem(LS.beforeImport) == null) return null; } catch { return null; }
+  const at = lsRead(LS.beforeImportAt); return typeof at === "number" ? at : 0;
+}
+/** Go back to the data as it was before the last restore. The copy is used up. */
+export async function undoRestore(): Promise<boolean> {
+  const raw = lsRead(LS.beforeImport); if (!raw) return false;
+  await writeAll(migrate(raw));
+  lsDrop(LS.beforeImport); lsDrop(LS.beforeImportAt);
+  return true;
 }

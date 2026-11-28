@@ -34,7 +34,7 @@ export const ui = {
   sounds: { busy: false, err: "" },
   quizMode: "" as "" | "mistake" | "bank",
   notes: { cat: null as string | null, sort: "new" as "new" | "many" },
-  set: { keyMsg: "", keyOk: false, testing: false, backupMsg: "", pending: null as Store | null },
+  set: { keyMsg: "", keyOk: false, testing: false, backupMsg: "", pending: null as Store | null, withTranscripts: false },
   banner: { offline: typeof navigator !== "undefined" && !navigator.onLine },
   shell: { canInstall: false, persisted: null as boolean | null },
 };

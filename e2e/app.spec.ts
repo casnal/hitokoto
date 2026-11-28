@@ -160,9 +160,16 @@ test("data from the old version is carried over, and a backup can be restored", 
   await page.reload();                                           // a second start reads IndexedDB, not localStorage
   await expect(page.locator(".entry")).toHaveCount(2);
 
-  // backup → wipe → restore
+  // save → wipe → restore → undo the restore
   await page.click("#tab-settings");
-  const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "書き出す" }).click()]);
+  const card = page.locator("#data-card");
+  await expect(card).toContainText("まだ一度も保存していません");
+  await expect(card.locator(".kv", { hasText: "文の数" })).toContainText("4 件");
+  await expect(card.getByRole("button", { name: "読み込む前の状態に戻す" })).toHaveCount(0);
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "端末に保存" }).click()]);
+  expect(dl.suggestedFilename()).toMatch(/^hitokoto-backup-\d{8}-\d{4}\.json$/);
+  await expect(card).not.toContainText("まだ一度も保存していません");
+  await expect(card.locator(".kv", { hasText: "最後に保存した日時" })).not.toContainText("まだありません");
   const file = info.outputPath("backup.json"); await dl.saveAs(file);
   await page.evaluate(() => new Promise((r) => { const q = indexedDB.deleteDatabase("hitokoto"); q.onsuccess = q.onerror = q.onblocked = () => r(null); }));
   await page.reload();
@@ -173,6 +180,12 @@ test("data from the old version is carried over, and a backup can be restored", 
   await expect(page.getByText("置きかえました")).toBeVisible();
   d = await stored(page);
   expect(d.phrases).toHaveLength(4); expect(d.course.steps).toHaveLength(2); expect(d.stats.convs).toBe(3);
+  await page.getByRole("button", { name: "読み込む前の状態に戻す" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "読み込む前に戻す" }).click();
+  await expect(page.getByText("読み込む前の状態に戻しました")).toBeVisible();
+  d = await stored(page);
+  expect(d.phrases).toHaveLength(0); expect(d.stats.convs).toBe(0);  // the wiped state it replaced
+  await expect(page.getByRole("button", { name: "読み込む前の状態に戻す" })).toHaveCount(0);   // one step only
   expect(errs).toEqual([]);
 });
 

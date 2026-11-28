@@ -53,6 +53,7 @@ h1, h2, h3 { text-wrap: balance; }
 h2 { font-size: 1.35rem; font-weight: 500; line-height: 1.4; }
 b, strong { font-weight: 500; }
 h3 { font-size: .8rem; color: var(--muted); letter-spacing: .06em; font-weight: 500; }
+h4 { font-size: 1rem; font-weight: 400; margin-top: 10px; }
 .tip { font-size: .85rem; color: var(--muted); }
 
 header.top { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding-top: 20px; flex-wrap: wrap; }

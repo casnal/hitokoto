@@ -3,10 +3,10 @@
 import { askJSON, CATS, ChatSchema, CheckSchema, EpisodeSchema, FixSchema, RetellSchema, SoundSchema, MODELS, PingSchema, PlanSchema, QuizSchema, ReviewSchema, ScenePrepSchema, type AskOpts, type ModelKey, type ReviewReply } from "./ai";
 import { CHECK_TASKS, START_LINE, TAGS_FOR_CATEGORY } from "./content";
 import { migrate, norm, VERSION } from "./data";
-import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll } from "./db";
+import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll, undoRestore } from "./db";
 import { chatRules, checkSystem, checkUser, episodeSystem, episodeUser, retellSystem, retellUser, soundSystem, soundUser, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
-import { countWords, dayStr, errCount, heardRate, isEnglish, levelOf, matchWords, nextLevel, openErr, openOwn, pickEpisodes, pickQuiz, pickTargets, practised, withToday } from "./select";
-import { clip, emit, key, settings, ui } from "./state";
+import { countWords, errCount, heardRate, isEnglish, levelOf, matchWords, nextLevel, openErr, openOwn, pickEpisodes, pickQuiz, pickTargets, practised, withToday } from "./select";
+import { clip, emit, key, lsGet, lsSet, settings, ui } from "./state";
 import type { Ctx, ReviewResult } from "./talk/machine";
 import type { CheckAnswer, Episode, Phrase, Profile, Scene, Usage } from "./types";
 import { toast } from "sonner";
@@ -450,28 +450,46 @@ export async function testKey() {
   } catch (e) { s.keyOk = false; s.keyMsg = errCopy(e); }
   s.testing = false; emit();
 }
-const backupJson = async () => JSON.stringify({ app: "hitokoto", version: VERSION, exported: new Date().toISOString(), data: await readAll() }, null, 2);
-export async function exportBackup() {
-  const blob = new Blob([await backupJson()], { type: "application/json" });
+/* ---------- data management: save, send, restore ---------- */
+const LAST_SAVED = "hitokoto-last-backup";
+/** When the data was last saved or sent from this device (kept on the device, not in the data). */
+export const lastSaved = (): number | null => { const v = lsGet<number>(LAST_SAVED); return typeof v === "number" ? v : null; };
+const noteSaved = () => lsSet(LAST_SAVED, Date.now());
+/** Suggest saving when nothing has been saved yet, or the last save is 30 days old, and there is something to lose. */
+export const saveDue = (last: number | null, hasData: boolean, now = Date.now()) => hasData && (last == null || now - last >= 30 * 86400000);
+const stampName = () => { const d = new Date(), p = (n: number) => String(n).padStart(2, "0"); return `hitokoto-backup-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
+async function backupJson(withTranscripts: boolean) {
+  const data = await readAll();
+  if (!withTranscripts) data.transcripts = {};
+  return JSON.stringify({ app: "hitokoto", version: VERSION, exported: new Date().toISOString(), transcripts: withTranscripts, data }, null, 2);
+}
+/** Save the file to the device's downloads. */
+export async function saveBackup(withTranscripts: boolean) {
+  const blob = new Blob([await backupJson(withTranscripts)], { type: "application/json" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = "hitokoto-backup-" + dayStr() + ".json";
+  a.href = URL.createObjectURL(blob); a.download = stampName() + ".json";
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  toast("バックアップを書き出しました。");
+  noteSaved(); emit();
+  toast("端末に保存しました。");
 }
 /**
- * Hand the backup to another app through the share sheet. Android Chrome will not share a .json file, so the same JSON
- * goes as a text file; importBackup reads either.
+ * Hand the same file to another app through the share sheet (Drive, Files, mail…). Android Chrome will not share a
+ * .json file, so the same JSON goes as a .txt; restoring reads either.
  */
-const shareFile = (text: string) => new File([text], "hitokoto-backup-" + dayStr() + ".txt", { type: "text/plain" });
+const shareFile = (text: string) => new File([text], stampName() + ".txt", { type: "text/plain" });
 export const canShareBackup = () => typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function" && navigator.canShare({ files: [shareFile("{}")] });
-export async function shareBackup() {
+export async function shareBackup(withTranscripts: boolean) {
   try {
-    await navigator.share({ files: [shareFile(await backupJson())], title: "ひとこと英会話のバックアップ" });
+    await navigator.share({ files: [shareFile(await backupJson(withTranscripts))], title: "ひとこと英会話のデータ" });
+    noteSaved(); emit();
   } catch (e) {
     if ((e as { name?: string }).name === "AbortError") return;          // the learner closed the share sheet
-    toast("共有できませんでした。「書き出す」で保存してから、ファイルを送ってください。");
+    toast("共有できませんでした。「端末に保存」で保存してから、ファイルを送ってください。");
   }
+}
+export async function restorePrevious() {
+  if (await undoRestore()) { ui.set.backupMsg = ""; emit(); toast("読み込む前の状態に戻しました。"); }
 }
 /** Restoring a backup replaces what is on this device. The file is checked and migrated first; nothing changes until the learner confirms. */
 export async function importBackup(file: File) {
@@ -480,8 +498,9 @@ export async function importBackup(file: File) {
     if (!j || j.app !== "hitokoto" || !j.data || typeof j.data !== "object") throw new Error("format");
     const d = migrate(j.data);
     ui.set.pending = d;
-    ui.set.backupMsg = "このバックアップ（" + clip(j.exported || "", 10) + "）には、文 " + Object.keys(d.phrases).length + " 件・会話 " + d.stats.convs + " 回の記録があります。";
-  } catch { ui.set.pending = null; ui.set.backupMsg = "このファイルは読み込めませんでした。このアプリで書き出したバックアップを選んでください。"; }
+    const at = j.exported ? new Date(j.exported) : null, when = at && !isNaN(at.getTime()) ? (at.getMonth() + 1) + "/" + at.getDate() + " " + String(at.getHours()).padStart(2, "0") + ":" + String(at.getMinutes()).padStart(2, "0") + " に保存したファイル" : "このファイル";
+    ui.set.backupMsg = when + "には、文 " + Object.keys(d.phrases).length + " 件・会話 " + d.stats.convs + " 回・会話の全文 " + Object.keys(d.transcripts).length + " 件の記録があります。";
+  } catch { ui.set.pending = null; ui.set.backupMsg = "このファイルは読み込めませんでした。このアプリで保存・共有したファイルを選んでください。"; }
   emit();
 }
 export async function applyImport() {
