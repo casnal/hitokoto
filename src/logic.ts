@@ -6,8 +6,8 @@ import { migrate, norm, VERSION } from "./data";
 import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll } from "./db";
 import { chatRules, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
 import { dayStr, errCount, levelOf, nextLevel, openErr, openOwn, pickQuiz, pickTargets, practised, withToday } from "./select";
-import { hush, micStop, say } from "./speech";
-import { clip, emit, K, key, lsDel, lsGet, lsSet, settings, ui, type ReviewResult, type Talk } from "./state";
+import { clip, emit, key, settings, ui } from "./state";
+import type { Ctx, ReviewResult } from "./talk/machine";
 import type { Phrase, Profile, Scene, Usage } from "./types";
 import type { z } from "zod";
 
@@ -45,119 +45,34 @@ export const saveProfileFields = (fields: Record<string, string>) => kvUpdate("p
 export const removeFact = (id: string) => kvUpdate("profile", (p) => { p.facts = p.facts.filter((f) => f.id !== id); });
 export const addReviewFact = (text: string) => kvUpdate("profile", (p) => addFactTo(p, text, "talk"));
 
-/* ---------- conversation ---------- */
-type SavedTalk = Pick<Talk, "cat" | "kind" | "stepId" | "sceneId" | "personId" | "partner" | "hintCount" | "system" | "msgs" | "items" | "targets" | "scene" | "goal" | "done">;
-export const savedTalk = (): SavedTalk | null => { const t = lsGet<SavedTalk>(K.talk); return t && Array.isArray(t.items) && t.items.some((i) => i.who === "me") ? t : null; };
-function persistTalk() {
-  const t = ui.talk; if (!t || t.phase !== "chat") return;
-  const s: SavedTalk = { cat: t.cat, kind: t.kind, stepId: t.stepId, sceneId: t.sceneId, personId: t.personId, partner: t.partner, hintCount: t.hintCount,
-    system: t.system, msgs: t.msgs, items: t.items, targets: t.targets, scene: t.scene, goal: t.goal, done: t.done };
-  lsSet(K.talk, s);
+/* ---------- conversation: the pieces of work the conversation machine (talk/) starts ---------- */
+/** Build the starting context of a conversation: who the partner is, what to draw out, and the instructions for Claude. */
+export async function prepareTalk(opts: TalkOpts): Promise<Ctx> {
+  const [phrases, profile, stats, level] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("stats"), kvGet("level")]);
+  const targets = pickTargets(phrases, { stepId: opts.step && opts.step.id, sceneId: opts.scene && opts.scene.id });
+  await db.phrases.where("id").anyOf(targets.map((p) => p.id)).modify({ tryAt: Date.now() });
+  const fixed = opts.step || opts.scene;
+  return { cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free",
+    stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
+    partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : (fixed && fixed.partner) || null, hintCount: 0,
+    system: chatRules({ profile, recentScenes: stats.recentScenes, level: levelOf(level) }, opts, targets),
+    msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id), scene: "", goal: "", done: false };
 }
-export function discardSavedTalk() { lsDel(K.talk); emit(); }
-
-const blankTalk = { phase: "chat" as const, busy: false, err: "", draft: "", hintsOpen: false, review: null };
-let starting = false;
-export async function startTalk(opts: TalkOpts) {
-  if (starting) return;
-  starting = true;
-  try {
-    const [phrases, profile, stats, level] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("stats"), kvGet("level")]);
-    const targets = pickTargets(phrases, { stepId: opts.step && opts.step.id, sceneId: opts.scene && opts.scene.id });
-    await db.phrases.where("id").anyOf(targets.map((p) => p.id)).modify({ tryAt: Date.now() });
-    lsDel(K.talk);
-    const fixed = opts.step || opts.scene;
-    ui.talk = { ...blankTalk, cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free",
-      stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
-      partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : (fixed && fixed.partner) || null, hintCount: 0,
-      system: chatRules({ profile, recentScenes: stats.recentScenes, level: levelOf(level) }, opts, targets),
-      msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id), scene: "", goal: "", done: false };
-    emit(); window.scrollTo({ top: 0 });
-  } finally { starting = false; }
-  void ask();
-}
-export function resumeTalk(t: SavedTalk) {
-  ui.talk = { ...blankTalk, ...t, kind: t.kind || "free", stepId: t.stepId || "", sceneId: t.sceneId || "", personId: t.personId || "", partner: t.partner || null,
-    hintCount: t.hintCount || 0, targets: t.targets || [], scene: t.scene || "", goal: t.goal || "", done: !!t.done };
-  emit();
-}
-export function leaveTalk() { hush(); if (ui.talk && ui.talk.ctl) ui.talk.ctl.abort(); lsDel(K.talk); ui.talk = null; emit(); }
-export function openHints() { const t = ui.talk; if (!t) return; t.hintsOpen = true; t.hintCount += 1; persistTalk(); emit(); }
-export const scrollEnd = () => requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }));
-
-export async function ask() {
-  const t = ui.talk; if (!t || t.busy) return;
-  t.busy = true; t.err = ""; emit();
-  const ctl = new AbortController(); t.ctl = ctl;
-  try {
-    const { data, content } = await ai({ model: settings.chatModel, system: t.system, messages: t.msgs, schema: ChatSchema, effort: "low", maxTokens: 4000, signal: ctl.signal });
-    if (ui.talk !== t) return;
-    if (!data.reply_en || !data.reply_en.trim()) throw { code: "bad_output" };
-    t.msgs.push({ role: "assistant", content });
-    if (!t.scene && data.scene_ja) {
-      t.scene = clip(data.scene_ja, 200); t.goal = clip(data.goal_ja, 60);
-      if (!t.partner && data.partner_name) t.partner = { name: clip(data.partner_name, 40), ja: clip(data.partner_ja, 60) };
-      const scene = t.scene;
-      void kvUpdate("stats", (s) => { s.recentScenes = [...s.recentScenes, scene].slice(-5); });
-    }
-    if (data.goal_done) t.done = true;
-    const en = clip(data.reply_en, 400);
-    t.items.push({ who: "ai", en, ja: clip(data.reply_ja, 400),
-      hints: (data.hints || []).slice(0, 3).map((h) => ({ en: clip(h.en, 200), ja: clip(h.ja, 200) })).filter((h) => h.en), showJa: settings.showJa });
-    t.busy = false; t.hintsOpen = false;
-    persistTalk(); emit();
-    if (settings.autoplay) say(en);
-    scrollEnd();
-  } catch (e) {
-    if (ui.talk !== t) return;
-    t.busy = false;
-    if ((e as { code?: string }).code === "cancelled") { emit(); return; }
-    const last = t.msgs[t.msgs.length - 1];           // take the unanswered line back so it can be sent again
-    if (t.msgs.length > 1 && last.role === "user") {
-      t.msgs.pop();
-      const it = t.items[t.items.length - 1];
-      if (it && it.who === "me") { t.items.pop(); t.draft = it.text || ""; }
-    }
-    t.err = errCopy(e);
-    emit();
-  }
-}
-export function send(text: string) {
-  const t = ui.talk;
-  text = clip((text || "").trim(), 600);
-  if (!text || !t || t.busy || t.phase !== "chat") return;
-  micStop();
-  if (!t.items.length) { t.draft = text; void ask(); return; }     // the opening line failed earlier: fetch it first
-  t.msgs.push({ role: "user", content: text });
-  t.items.push({ who: "me", text });
-  t.draft = "";
-  void markDay();
-  void ask(); scrollEnd();
-}
+/** One turn of the partner. */
+export const chatTurn = (ctx: Ctx, signal: AbortSignal) =>
+  ai({ model: settings.chatModel, system: ctx.system, messages: ctx.msgs, schema: ChatSchema, effort: "low", maxTokens: 4000, signal });
+export const noteScene = (scene: string) => kvUpdate("stats", (s) => { s.recentScenes = [...s.recentScenes, scene].slice(-5); });
+export const noteActiveDay = () => markDay();
 
 /* ---------- after the conversation: one review, written to the database in one transaction ---------- */
-export async function finishTalk() {
-  const t = ui.talk;
-  if (!t || t.busy || !t.items.some((i) => i.who === "me")) return;
-  micStop(); if (t.ctl) t.ctl.abort();
-  t.phase = "reviewing"; t.err = ""; emit();
-  try {
-    const targets = (await db.phrases.bulkGet(t.targets)).filter((p): p is Phrase => !!p);
-    const lines = t.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
-    const { data } = await ai({ model: settings.reviewModel, system: reviewSystem, messages: [{ role: "user", content: reviewUser(t.scene, profileLines(await kvGet("profile")), lines, targets) }],
-      schema: ReviewSchema, effort: "medium", maxTokens: 16000 });
-    if (ui.talk !== t) return;
-    t.review = await applyReview(t, data);
-    t.phase = "review";
-    lsDel(K.talk);
-    emit(); window.scrollTo({ top: 0 });
-  } catch (e) {
-    if (ui.talk !== t) return;
-    t.phase = "chat"; t.err = "ふり返りを作れませんでした。" + errCopy(e);
-    emit();
-  }
+export async function reviewTalk(t: Ctx): Promise<ReviewResult> {
+  const targets = (await db.phrases.bulkGet(t.targets)).filter((p): p is Phrase => !!p);
+  const lines = t.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
+  const { data } = await ai({ model: settings.reviewModel, system: reviewSystem, messages: [{ role: "user", content: reviewUser(t.scene, profileLines(await kvGet("profile")), lines, targets) }],
+    schema: ReviewSchema, effort: "medium", maxTokens: 16000 });
+  return applyReview(t, data);
 }
-function applyReview(t: Talk, data: ReviewReply): Promise<ReviewResult> {
+function applyReview(t: Ctx, data: ReviewReply): Promise<ReviewResult> {
   return db.transaction("rw", db.phrases, db.scenes, db.people, db.kv, async () => {
     const now = Date.now();
     const phrases = await db.phrases.toArray(), byId = new Map(phrases.map((p) => [p.id, p])), changed = new Map<string, Phrase>();
@@ -227,7 +142,6 @@ function applyReview(t: Talk, data: ReviewReply): Promise<ReviewResult> {
     return out;
   });
 }
-export function closeReview() { ui.talk = null; emit(); window.scrollTo({ top: 0 }); }
 
 /* ---------- my own scenes: situations the learner registers ---------- */
 export async function prepareScene(sc: Scene) {
@@ -361,55 +275,33 @@ export async function deleteCourse() {
   ui.plan.sel = null; ui.plan.confirm = ""; emit();
 }
 
-/* ---------- say-it-again practice ---------- */
-async function quizPool(): Promise<Phrase[]> { const ps = await db.phrases.toArray(); return ui.quizMode === "bank" ? openOwn(ps) : openErr(ps); }
-let picking = false;
-export async function nextQuiz(skipId?: string) {
-  if (picking) return;                       // two callers at once would otherwise replace the card being answered
-  picking = true;
-  try {
-    const course = await kvGet("course");
-    const m = pickQuiz(await quizPool(), course ? course.steps : [], skipId);
-    if (m && ui.quiz && ui.quiz.id === m.id && !ui.quiz.result && ui.quiz.learn === !m.seen) return;      // already on it: keep what was typed
-    ui.quiz = m ? { id: m.id, learn: !m.seen, answer: "", result: null, busy: false, gaveUp: false, err: "" } : null;
-    emit();
-  } finally { picking = false; }
+/* ---------- say-it-again practice: the pieces of work the practice machine (quiz/) starts ---------- */
+/** The next card for the given list, or null when there is nothing left to practise. */
+export async function pickCard(mode: "mistake" | "bank", skipId?: string): Promise<{ id: string; learn: boolean } | null> {
+  const [ps, course] = await Promise.all([db.phrases.toArray(), kvGet("course")]);
+  const m = pickQuiz(mode === "bank" ? openOwn(ps) : openErr(ps), course ? course.steps : [], skipId);
+  return m ? { id: m.id, learn: !m.seen } : null;
 }
-export function setQuizMode(mode: "mistake" | "bank") { micStop(); ui.quizMode = mode; ui.quiz = null; emit(); }
-async function settleQuiz(m: Phrase, ok: boolean, note: string) {
-  const okCount = ok ? (m.ok || 0) + 1 : 0;
-  await db.phrases.update(m.id, { quizAt: Date.now(), ok: okCount, mastered: ok && okCount >= 2 ? true : m.mastered });
+export async function markCardSeen(id: string) {
+  await db.phrases.update(id, { seen: true, quizAt: Date.now() });
   await markDay();
-  if (ui.quiz && ui.quiz.id === m.id) { ui.quiz.result = { ok, note }; ui.quiz.busy = false; }
-  emit();
-  if (!ok) say(m.en);
 }
-export async function giveUpQuiz() {
-  const q = ui.quiz, m = q && (await db.phrases.get(q.id)); if (!q || !m) return;
-  micStop(); q.gaveUp = true; await settleQuiz(m, false, "お手本を聞いて、まねして言ってみましょう。");
-}
-export async function markSeen(m: Phrase) {
-  await db.phrases.update(m.id, { seen: true, quizAt: Date.now() });
-  await markDay();
-  await nextQuiz(m.id);
-}
-export const advanceQuiz = () => nextQuiz(ui.quiz ? ui.quiz.id : undefined);
-export async function checkQuiz() {
-  const q = ui.quiz, m = q && (await db.phrases.get(q.id)); if (!q || !m || q.busy) return;
-  micStop();
-  const ans = clip(q.answer.trim(), 300);
-  if (!ans) return;
-  q.answer = ans; q.err = "";
-  if (norm(ans) === norm(m.en)) return settleQuiz(m, true, "お手本どおりに言えました。");
-  q.busy = true; emit();
-  try {
-    const { data } = await ai({ model: settings.chatModel, effort: "low", maxTokens: 2000, schema: QuizSchema, system: quizSystem, messages: [{ role: "user", content: quizUser(m, ans) }] });
-    if (ui.quiz !== q) return;
-    await settleQuiz(m, !!data.ok, clip(data.note_ja, 120));
-  } catch (e) {
-    if (ui.quiz !== q) return;
-    q.busy = false; q.err = errCopy(e); emit();
+/** Decide whether the answer is right (asking Claude unless it matches the model sentence), and record the result. */
+export async function judgeCard(id: string, answer: string, gaveUp: boolean): Promise<{ ok: boolean; note: string; mastered: boolean; en: string }> {
+  const m = await db.phrases.get(id);
+  if (!m) throw { code: "bad_output" };
+  let ok = false, note = "お手本を聞いて、まねして言ってみましょう。";
+  if (!gaveUp) {
+    if (norm(answer) === norm(m.en)) { ok = true; note = "お手本どおりに言えました。"; }
+    else {
+      const { data } = await ai({ model: settings.chatModel, effort: "low", maxTokens: 2000, schema: QuizSchema, system: quizSystem, messages: [{ role: "user", content: quizUser(m, answer) }] });
+      ok = !!data.ok; note = clip(data.note_ja, 120);
+    }
   }
+  const okCount = ok ? (m.ok || 0) + 1 : 0, mastered = ok && okCount >= 2 ? true : m.mastered;
+  await db.phrases.update(id, { quizAt: Date.now(), ok: okCount, mastered });
+  await markDay();
+  return { ok, note, mastered, en: m.en };
 }
 
 /* ---------- settings: level, key, usage, backup ---------- */
@@ -451,6 +343,5 @@ export async function applyImport() {
   const next = ui.set.pending; if (!next) return;
   await replaceAll(next);
   ui.set.pending = null; ui.set.backupMsg = "バックアップの内容に置きかえました。";
-  lsDel(K.talk); ui.talk = null; ui.quiz = null;
   emit();
 }

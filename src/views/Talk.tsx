@@ -1,28 +1,29 @@
 import { useState } from "react";
 import { CATEGORIES, HELPERS, LEVELS, PROFILE, PROFILE_ITEMS } from "../content";
 import { useData, type Data } from "../data-context";
-import {
-  addReviewFact, addScene, ask, closeReview, deletePerson, deleteScene, discardSavedTalk, finishTalk, leaveTalk, makePlan, openHints, prepareScene, removeFact, resumeTalk,
-  savedTalk, saveProfileFields, send, startTalk,
-} from "../logic";
+import { addReviewFact, addScene, deletePerson, deleteScene, makePlan, prepareScene, removeFact, saveProfileFields } from "../logic";
 import { levelOf, ownPhrases } from "../select";
 import { micOK, say, synthOK } from "../speech";
-import { emit, key, saveSettings, settings, shortDate, ui, type Talk } from "../state";
+import { emit, key, saveSettings, settings, shortDate, ui } from "../state";
+import { discardSavedTalk, finishTalk, leaveTalk, resumeTalk, retryOpening, savedTalk, send, startTalk, talk } from "../talk/effects";
+import { learnerSpoke, type TalkState } from "../talk/machine";
 import type { Scene } from "../types";
 import { ConfirmButton, Icon, MicButtons, MistakeCard, OwnList } from "./parts";
 
 const profileFilled = (d: Data) => PROFILE_ITEMS.some((f) => d.profile.fields[f.k]) || d.profile.facts.length > 0;
 
+type Chatting = Extract<TalkState, { tag: "waiting" | "speaking" | "ready" | "listening" }>;
+
 export function TalkView() {
-  const t = ui.talk;
-  if (!t) return <Start />;
-  if (t.phase === "reviewing") return (
+  const s = talk.use();
+  if (s.tag === "idle") return <Start />;
+  if (s.tag === "reviewing") return (
     <div className="card" role="status">
       <h2>ふり返りを作っています…</h2>
       <p className="tip">会話を読み返して、間違いをまとめています。30秒〜1分ほどかかります。このままお待ちください。</p>
     </div>
   );
-  return t.phase === "review" ? <Review t={t} /> : <Chat t={t} />;
+  return s.tag === "reviewed" ? <Review s={s} /> : <Chat s={s} />;
 }
 
 /* ---------- start screen ---------- */
@@ -271,10 +272,11 @@ function SceneForm() {
 }
 
 /* ---------- conversation ---------- */
-function Chat({ t }: { t: Talk }) {
+function Chat({ s }: { s: Chatting }) {
+  const t = s.ctx, d = talk.dispatch;
+  const busy = s.tag === "waiting", draft = s.draft, hints = s.tag !== "waiting" && s.hints;
+  const error = s.tag === "ready" ? s.error : "", listening = s.tag === "listening" ? s.lang : "";
   const last = t.items[t.items.length - 1];
-  const spoke = t.items.some((i) => i.who === "me");
-  const setDraft = (v: string) => { t.draft = v; emit(); };
   return <>
     <div className="scene">
       <b>場面{t.partner && t.partner.name ? "　相手：" + t.partner.name + "（" + t.partner.ja + "）" : ""}</b>
@@ -291,34 +293,33 @@ function Chat({ t }: { t: Talk }) {
           <div className="en-line" lang="en">{it.en}</div>
           {it.showJa && <div className="ja-line">{it.ja}</div>}
           <div className="mini">
-            {synthOK && <><button onClick={() => say(it.en || "")}><Icon name="speaker" />聞く</button><button onClick={() => say(it.en || "", true)}><Icon name="slow" />ゆっくり</button></>}
-            {!it.showJa && <button onClick={() => { it.showJa = true; emit(); }}><Icon name="eye" />訳を見る</button>}
+            {synthOK && <><button onClick={() => say(it.en || "")}><Icon name="speaker" />聞く</button><button onClick={() => say(it.en || "", { slow: true })}><Icon name="slow" />ゆっくり</button></>}
+            {!it.showJa && <button onClick={() => d({ type: "SHOW_JA", index: i })}><Icon name="eye" />訳を見る</button>}
           </div>
         </div></div>
       ) : <div className="msg me" key={i}><div className="bubble">{it.text}</div></div>)}
-      {t.busy && <div className="msg ai"><div className="bubble thinking">考えています…</div></div>}
+      {busy && <div className="msg ai"><div className="bubble thinking">考えています…</div></div>}
     </div>
-    {last && last.who === "ai" && !t.busy && last.hints && last.hints.length > 0 && (!t.hintsOpen
-      ? <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={openHints}>返事が出てこない → ヒントを見る</button>
+    {last && last.who === "ai" && !busy && last.hints && last.hints.length > 0 && (!hints
+      ? <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={() => d({ type: "HINTS" })}>返事が出てこない → ヒントを見る</button>
       : <div className="hints">
           <h3>こう返せます（タップで聞いて、まねして言おう）</h3>
           {last.hints.map((h, i) => <button className="hint" key={i} onClick={() => say(h.en)}><span className="en" lang="en">{h.en}</span><small>{h.ja}</small></button>)}
         </div>)}
-    {t.err && <div className="err" role="alert">{t.err}</div>}
-    {!t.items.length && !t.busy && <button className="btn primary" onClick={() => void ask()}>もう一度はじめる</button>}
-    {spoke && <button className={"btn" + (t.done ? " primary" : "")} disabled={t.busy} onClick={() => void finishTalk()}>{t.done ? "目標達成！ 会話を終えてふり返る" : "会話を終えてふり返る"}</button>}
+    {error && <div className="err" role="alert">{error}</div>}
+    {!t.items.length && !busy && <button className="btn primary" onClick={retryOpening}>もう一度はじめる</button>}
+    {learnerSpoke(t) && <button className={"btn" + (t.done ? " primary" : "")} disabled={busy} onClick={finishTalk}>{t.done ? "目標達成！ 会話を終えてふり返る" : "会話を終えてふり返る"}</button>}
     <div className="composer">
       <div className="helpers" aria-label="聞き返しのひとこと">
-        {HELPERS.map((h) => <button key={h} disabled={t.busy} onClick={() => send(h)}>{h}</button>)}
+        {HELPERS.map((h) => <button key={h} disabled={busy || !t.items.length} onClick={() => send(h)}>{h}</button>)}
       </div>
       <div className="compose-row">
-        <textarea id="talk-input" rows={1} value={t.draft} placeholder={micOK ? "話した言葉がここに出ます（直すこともできます）" : "キーボードのマイクで英語を話そう"}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(t.draft); } }} />
-        <button className="icon-btn primary" aria-label="送る" disabled={t.busy} onClick={() => send(t.draft)}><Icon name="send" /></button>
+        <textarea id="talk-input" rows={1} value={draft} readOnly={busy || !!listening} placeholder={micOK ? "話した言葉がここに出ます（直すこともできます）" : "キーボードのマイクで英語を話そう"}
+          onChange={(e) => d({ type: "DRAFT", text: e.target.value })}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); } }} />
+        <button className="icon-btn primary" aria-label="送る" disabled={busy} onClick={() => send(draft)}><Icon name="send" /></button>
       </div>
-      <MicButtons value={t.draft} onText={setDraft} disabled={t.busy} />
-      {ui.mic.msg && <div className="err">{ui.mic.msg}</div>}
+      <MicButtons listening={listening} disabled={busy} onStart={(lang) => d({ type: "MIC_START", lang })} onStop={() => d({ type: "MIC_STOP" })} />
       {!micOK && <div className="tip" style={{ fontSize: ".75rem" }}>このブラウザでは音声認識が使えません。AndroidのChromeで開くか、キーボードのマイクを使ってください。</div>}
     </div>
     <button className="btn ghost small" style={{ alignSelf: "center" }} onClick={leaveTalk}>ふり返らずにやめる</button>
@@ -326,8 +327,8 @@ function Chat({ t }: { t: Talk }) {
 }
 
 /* ---------- review ---------- */
-function Review({ t }: { t: Talk }) {
-  const r = t.review!, d = useData();
+function Review({ s }: { s: Extract<TalkState, { tag: "reviewed" }> }) {
+  const r = s.result, t = s.ctx, d = useData();
   const phraseById = (id: string) => d.phrases.find((p) => p.id === id);
   const person = r.person ? d.people.find((x) => x.id === r.person) : undefined;
   const notes: string[] = [];
@@ -362,7 +363,7 @@ function Review({ t }: { t: Talk }) {
     {ms.length ? ms.map((m) => <MistakeCard key={m!.id} m={m!} />) : <div className="notice">直すところは見つかりませんでした。この調子です。</div>}
     <div className="row">
       {ms.length > 0 && <a className="btn wide" href="#retry" style={{ textDecoration: "none" }}>言い直しをする</a>}
-      <button className="btn primary wide" onClick={closeReview}>もう一度会話する</button>
+      <button className="btn primary wide" onClick={leaveTalk}>もう一度会話する</button>
     </div>
   </>;
 }

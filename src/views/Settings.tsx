@@ -6,7 +6,9 @@ import { applyImport, deleteCourse, exportBackup, importBackup, makePlan, resetU
 import { levelOf, ownPhrases } from "../select";
 import { promptInstall, standalone } from "../pwa";
 import { micOK, synthOK } from "../speech";
+import { quiz } from "../quiz/effects";
 import { emit, key, saveSettings, setKey, settings, ui } from "../state";
+import { talk } from "../talk/effects";
 
 declare const __BUILD__: string;
 
@@ -117,7 +119,7 @@ export function SettingsView() {
       <input id="backup-file" ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
       {s.backupMsg && <div className="ok" role="status">{s.backupMsg}</div>}
       {s.pending && <div className="row">
-        <button className="btn primary wide" onClick={() => void applyImport()}>いまのデータと置きかえる</button>
+        <button className="btn primary wide" onClick={() => { talk.dispatch({ type: "LEAVE" }); quiz.dispatch({ type: "RESET" }); void applyImport(); }}>いまのデータと置きかえる</button>
         <button className="btn wide" onClick={() => { s.pending = null; s.backupMsg = ""; emit(); }}>やめる</button>
       </div>}
     </div>

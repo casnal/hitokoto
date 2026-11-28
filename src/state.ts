@@ -2,7 +2,7 @@
 // for React. The learner's data is not here; it lives in the database (db.ts) and reaches the screens through data-context.tsx.
 import { useSyncExternalStore } from "react";
 import type { ModelKey } from "./ai";
-import type { Partner, Store } from "./types";
+import type { Store } from "./types";
 
 /* ---------- small helpers ---------- */
 export const clip = (s: unknown, n: number) => String(s == null ? "" : s).slice(0, n);
@@ -20,35 +20,18 @@ export const saveSettings = () => { lsSet(K.settings, settings); emit(); };
 export const key = { value: (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })() };
 export function setKey(v: string) { key.value = v; try { if (v) localStorage.setItem(K.key, v); else localStorage.removeItem(K.key); } catch { /* ignore */ } emit(); }
 
-/* ---------- screen state ---------- */
-export interface TalkItem { who: "ai" | "me"; text?: string; en?: string; ja?: string; hints?: { en: string; ja: string }[]; showJa?: boolean }
-export interface ReviewResult {
-  summary: string; good: string[]; ids: string[]; retries: { id: string; ok: boolean }[]; facts: string[];
-  step?: { title: string; passed: boolean; courseDone: boolean }; scene?: { title: string; passed: boolean }; person?: string;
-  level?: { from: number; to: number; almost: boolean };
-}
-export interface Talk {
-  cat: string; kind: "step" | "scene" | "person" | "free"; stepId: string; sceneId: string; personId: string; partner: Partner | null; hintCount: number;
-  phase: "chat" | "reviewing" | "review"; system: string; msgs: { role: "user" | "assistant"; content: string | unknown[] }[]; items: TalkItem[]; targets: string[];
-  scene: string; goal: string; done: boolean; busy: boolean; err: string; draft: string; hintsOpen: boolean; review: ReviewResult | null; ctl?: AbortController;
-}
-/** The practice card on screen. `learn` is fixed when the card is chosen, so a database update cannot flip it mid-answer. */
-export interface Quiz { id: string; learn: boolean; answer: string; result: { ok: boolean; note: string } | null; busy: boolean; gaveUp: boolean; err: string }
-
+/* ---------- screen state (the conversation and the practice card have their own state machines: talk/, quiz/) ---------- */
 export const ui = {
   ready: false,
   fatal: "",
   view: "talk" as "talk" | "notes" | "retry" | "settings",
-  talk: null as Talk | null,
   editProfile: false,
   plan: { busy: false, err: "", sel: null as string | null, open: false, past: false, confirm: "" as "" | "redo" | "delete" },
   scene: { adding: false, busyId: "", err: "", open: "" },
   fix: { id: "", busy: false, err: "" },
-  quiz: null as Quiz | null,
   quizMode: "" as "" | "mistake" | "bank",
   notes: { cat: null as string | null, sort: "new" as "new" | "many" },
   set: { keyMsg: "", keyOk: false, testing: false, backupMsg: "", pending: null as Store | null },
-  mic: { lang: "", msg: "" },
   banner: { offline: typeof navigator !== "undefined" && !navigator.onLine, update: false },
   shell: { canInstall: false, persisted: null as boolean | null },
 };

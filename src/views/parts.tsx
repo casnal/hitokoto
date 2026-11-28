@@ -1,7 +1,7 @@
 // Small pieces shared by the screens.
 import { useState, type ReactNode } from "react";
 import { deleteMistake, dropSentence, fixSentence } from "../logic";
-import { micOK, micToggle, say, synthOK } from "../speech";
+import { micOK, say, synthOK, type Lang } from "../speech";
 import { emit, key, shortDate, ui } from "../state";
 import type { Phrase } from "../types";
 
@@ -32,14 +32,14 @@ export function ConfirmButton({ label = "消す", onConfirm, className = "btn gh
   return <button className={className} style={style} onClick={() => (armed ? onConfirm() : setArmed(true))}>{armed ? "本当に消す" : label}</button>;
 }
 
-/** Press-to-talk buttons. `value` is the text so far; `onText` receives it with the new speech added. */
-export function MicButtons({ value, onText, disabled, withJapanese = true }: { value: string; onText: (t: string) => void; disabled?: boolean; withJapanese?: boolean }) {
+/** Press-to-talk buttons. `listening` is the language being heard, or "" when the microphone is closed. */
+export function MicButtons({ listening, onStart, onStop, disabled, withJapanese = true }: { listening: Lang | ""; onStart: (lang: Lang) => void; onStop: () => void; disabled?: boolean; withJapanese?: boolean }) {
   if (!micOK) return null;
-  const lang = ui.mic.lang, enOn = lang === "en-US", jaOn = lang === "ja-JP";
+  const enOn = listening === "en-US", jaOn = listening === "ja-JP";
   return (
     <div className="talk-row">
-      {withJapanese && <button className={"mic ja" + (jaOn ? " on" : "")} disabled={disabled || (!!lang && !jaOn)} aria-pressed={jaOn} onClick={() => micToggle("ja-JP", value, onText)}>{jaOn ? "止める" : "日本語で"}</button>}
-      <button className={"mic" + (enOn ? " on" : "")} disabled={disabled || (!!lang && !enOn)} aria-pressed={enOn} onClick={() => micToggle("en-US", value, onText)}>
+      {withJapanese && <button className={"mic ja" + (jaOn ? " on" : "")} disabled={disabled || enOn} aria-pressed={jaOn} onClick={() => (jaOn ? onStop() : onStart("ja-JP"))}>{jaOn ? "止める" : "日本語で"}</button>}
+      <button className={"mic" + (enOn ? " on" : "")} disabled={disabled || jaOn} aria-pressed={enOn} onClick={() => (enOn ? onStop() : onStart("en-US"))}>
         <Icon name="mic" />{enOn ? "聞いています… 押して止める" : "押して英語で話す"}
       </button>
     </div>

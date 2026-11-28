@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { syncWakeLock, updateNow } from "./pwa";
+import { updateNow } from "./pwa";
 import { micStop } from "./speech";
 import { DataProvider, useData } from "./data-context";
 import { openErr, streak, withErr } from "./select";
@@ -23,7 +23,6 @@ export function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  useEffect(() => { void syncWakeLock(); });
 
   if (ui.fatal) return <div className="wrap"><main className="stack" style={{ paddingTop: 24 }}><div className="notice">{ui.fatal}</div></main></div>;
   if (!ui.ready) return <Loading />;
