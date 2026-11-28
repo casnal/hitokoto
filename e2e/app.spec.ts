@@ -1,14 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { fakeClaude, seed, stored, V1, watchErrors } from "./helpers";
+import { fakeClaude, fakeMic, seed, stored, V1, watchErrors } from "./helpers";
 
 test.use({ serviceWorkers: "block" });
-test.beforeEach(async ({ page }) => {
-  // a fake microphone that hears one fixed sentence
-  await page.addInitScript(() => {
-    class FakeSR { lang = ""; onresult: any; onend: any; start() { setTimeout(() => { this.onresult?.({ results: [Object.assign([{ transcript: "I CTO" }], { isFinal: true })] }); this.onend?.(); }, 100); } stop() { this.onend?.(); } }
-    (window as any).SpeechRecognition = FakeSR;
-  });
-});
+test.beforeEach(async ({ page }) => { await fakeMic(page); });
 
 test("first run: set the key, fill the profile, make the course", async ({ page, context }) => {
   const errs = watchErrors(page); await fakeClaude(context);
@@ -61,6 +55,10 @@ test("a course step: speak by microphone, review, and the results are recorded o
   expect(d.phrases.find((p: any) => p.en === "I am the CTO number 0.")).toMatchObject({ seen: true, ok: 1 });
   expect(d.profile.facts.map((f: any) => [f.text, f.src])).toEqual([["長野で登山をした", "talk"]]);
   expect(d.stats.convs).toBe(1);
+  // the conversation is logged for the progress charts: one learner turn of two English words, one mistake, no hints
+  expect(d.talks).toHaveLength(1);
+  expect(d.talks[0]).toMatchObject({ kind: "step", turns: 1, words: 2, english: 1, mistakes: 1, hints: 0, level: 2 });
+  expect(d.talks[0].ms).toBeGreaterThan(0);
   expect(errs).toEqual([]);
 });
 
@@ -149,7 +147,7 @@ test("data from the old version is carried over, and a backup can be restored", 
   await expect(page.locator("#retry-pip")).toHaveText("2");
   await expect(page.getByRole("button", { name: "Mia とまた話す" })).toHaveCount(1);     // duplicates merged
   let d = await stored(page);
-  expect(d.meta).toEqual({ v: 3 });
+  expect(d.meta).toEqual({ v: 4 });
   expect(d.phrases.map((p: any) => [p.id, p.src, p.stepId || p.sceneId || "-", p.err ? p.err.count : 0]).sort()).toEqual(
     [["b1", "course", "sA", 0], ["b2", "course", "sB", 1], ["b3", "scene", "c1", 0], ["m1", "mistake", "-", 2]]);
   expect(d.profile).toMatchObject({ fields: { from: "横浜", role: "CTO" }, facts: [{ text: "長野で登山をした", src: "talk" }] });

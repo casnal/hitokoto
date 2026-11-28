@@ -8,6 +8,7 @@ import { emit, K, lsDel, lsGet, lsSet, settings } from "../state";
 import { learnerSpoke, transition, type Ctx, type TalkEvent, type TalkState } from "./machine";
 
 let request: AbortController | null = null;
+let repliedAt = 0;   // when the partner last finished a line, to time the learner's answer
 let speech = 0;      // which utterance is current, so the end of an interrupted one is not taken for the end of this one
 const ctxOf = (s: TalkState): Ctx | null => (s.tag === "idle" ? null : s.ctx);
 const scrollEnd = () => requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" }));
@@ -41,6 +42,8 @@ function effects(prev: TalkState, next: TalkState, e: TalkEvent, dispatch: (e: T
       (err) => dispatch({ type: "REVIEW_FAILED", run, error: "ふり返りを作れませんでした。" + errCopy(err) }));
   }
 
+  if (e.type === "REPLY") repliedAt = Date.now();
+
   // records that follow from what just happened
   const before = ctxOf(prev), now = ctxOf(next);
   if (e.type === "REPLY" && before && now && !before.scene && now.scene) void noteScene(now.scene);
@@ -67,7 +70,7 @@ export async function startTalk(opts: TalkOpts) {
 export const savedTalk = (): Ctx | null => { const t = lsGet<Ctx>(K.talk); return t && Array.isArray(t.items) && Array.isArray(t.msgs) && learnerSpoke(t) ? t : null; };
 export const resumeTalk = (ctx: Ctx) => talk.dispatch({ type: "RESUME", ctx: { ...ctx, hintCount: ctx.hintCount || 0, targets: ctx.targets || [] } });
 export function discardSavedTalk() { lsDel(K.talk); emit(); }
-export const send = (text: string) => talk.dispatch({ type: "SEND", text, run: newRun() });
+export const send = (text: string) => talk.dispatch({ type: "SEND", text, run: newRun(), ms: repliedAt ? Date.now() - repliedAt : undefined });
 export const retryOpening = () => talk.dispatch({ type: "RETRY", run: newRun() });
 export const finishTalk = () => talk.dispatch({ type: "FINISH", run: newRun() });
 export const leaveTalk = () => talk.dispatch({ type: "LEAVE" });

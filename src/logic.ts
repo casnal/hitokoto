@@ -1,14 +1,14 @@
 // What the app does: conversations, reviews, the course, registered scenes, practice, backup.
 // Every change to the learner's data is a database transaction; the screens follow through live queries.
-import { askJSON, CATS, ChatSchema, FixSchema, MODELS, PingSchema, PlanSchema, QuizSchema, ReviewSchema, ScenePrepSchema, type AskOpts, type ModelKey, type ReviewReply } from "./ai";
-import { START_LINE } from "./content";
+import { askJSON, CATS, ChatSchema, CheckSchema, FixSchema, SoundSchema, MODELS, PingSchema, PlanSchema, QuizSchema, ReviewSchema, ScenePrepSchema, type AskOpts, type ModelKey, type ReviewReply } from "./ai";
+import { CHECK_TASKS, START_LINE } from "./content";
 import { migrate, norm, VERSION } from "./data";
 import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll } from "./db";
-import { chatRules, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
-import { dayStr, errCount, levelOf, nextLevel, openErr, openOwn, pickQuiz, pickTargets, practised, withToday } from "./select";
+import { chatRules, checkSystem, checkUser, soundSystem, soundUser, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
+import { countWords, dayStr, errCount, heardRate, isEnglish, levelOf, matchWords, nextLevel, openErr, openOwn, pickQuiz, pickTargets, practised, withToday } from "./select";
 import { clip, emit, key, settings, ui } from "./state";
 import type { Ctx, ReviewResult } from "./talk/machine";
-import type { Phrase, Profile, Scene, Usage } from "./types";
+import type { CheckAnswer, Phrase, Profile, Scene, Usage } from "./types";
 import { toast } from "sonner";
 import type { z } from "zod";
 
@@ -74,7 +74,7 @@ export async function reviewTalk(t: Ctx): Promise<ReviewResult> {
   return applyReview(t, data);
 }
 function applyReview(t: Ctx, data: ReviewReply): Promise<ReviewResult> {
-  return db.transaction("rw", db.phrases, db.scenes, db.people, db.kv, async () => {
+  return db.transaction("rw", [db.phrases, db.scenes, db.people, db.talks, db.kv], async () => {
     const now = Date.now();
     const phrases = await db.phrases.toArray(), byId = new Map(phrases.map((p) => [p.id, p])), changed = new Map<string, Phrase>();
     const profile = await kvGet("profile"), have = new Set(profile.facts.map((f) => f.text));
@@ -136,7 +136,12 @@ function applyReview(t: Ctx, data: ReviewReply): Promise<ReviewResult> {
     }
     // next conversation's difficulty, and the tally
     const turns = t.items.filter((i) => i.who === "me").length, ms = data.mistakes || [];
-    const lv = nextLevel(await kvGet("level"), turns, ms.length, ms.filter((x) => x.category === "言えなかった").length, t.hintCount || 0);
+    const before = await kvGet("level"), said = t.items.filter((i) => i.who === "me"), timed = said.filter((i) => i.ms);
+    // what this conversation looked like, for the progress charts
+    await db.talks.add({ id: "t" + now.toString(36), at: now, kind: t.kind, turns, words: said.reduce((n, i) => n + countWords(i.text || ""), 0),
+      english: said.filter((i) => isEnglish(i.text || "")).length, mistakes: ms.length, hints: t.hintCount || 0,
+      ms: timed.length ? Math.round(timed.reduce((n, i) => n + (i.ms || 0), 0) / timed.length) : 0, level: levelOf(before) });
+    const lv = nextLevel(before, turns, ms.length, ms.filter((x) => x.category === "言えなかった").length, t.hintCount || 0);
     await kvSet("level", lv.level);
     out.level = { from: lv.from, to: lv.to, almost: lv.almost };
     await kvUpdate("stats", (s) => { s.convs = (s.convs || 0) + 1; s.days = withToday(s.days); });
@@ -290,9 +295,10 @@ export async function markCardSeen(id: string) {
   await markDay();
 }
 /** Decide whether the answer is right (asking Claude unless it matches the model sentence), and record the result. */
-export async function judgeCard(id: string, answer: string, gaveUp: boolean): Promise<{ ok: boolean; note: string; mastered: boolean; en: string }> {
+export async function judgeCard(id: string, answer: string, gaveUp: boolean, spoken: boolean): Promise<{ ok: boolean; note: string; mastered: boolean; en: string }> {
   const m = await db.phrases.get(id);
   if (!m) throw { code: "bad_output" };
+  if (spoken && !gaveUp) await recordHeard("sentence", m.en, answer, id);
   let ok = false, note = "お手本を聞いて、まねして言ってみましょう。";
   if (!gaveUp) {
     if (norm(answer) === norm(m.en)) { ok = true; note = "お手本どおりに言えました。"; }
@@ -306,6 +312,44 @@ export async function judgeCard(id: string, answer: string, gaveUp: boolean): Pr
   await markDay();
   return { ok, note, mastered, en: m.en };
 }
+
+/* ---------- pronunciation: how spoken words were heard ---------- */
+/** Keep one spoken attempt at a known sentence or word, compared word by word with what was meant. */
+export async function recordHeard(kind: "sentence" | "word", target: string, heard: string, phraseId?: string) {
+  const m = matchWords(target, heard);
+  if (!m.total) return m;
+  await db.heard.add({ id: "h" + stamp() + Math.random().toString(36).slice(2, 5), at: Date.now(), kind, phraseId, target, heard: clip(heard, 300), total: m.total, hit: m.hit, misses: m.misses });
+  return m;
+}
+/** Ask which sounds keep being misheard, from the pairs recorded so far. */
+export async function analyseSounds() {
+  if (ui.sounds.busy) return;
+  ui.sounds.busy = true; ui.sounds.err = ""; emit();
+  try {
+    const pairs = (await db.heard.orderBy("at").reverse().limit(300).toArray()).flatMap((h) => h.misses).filter((p) => p.want).slice(0, 120);
+    const { data } = await ai({ model: settings.reviewModel, effort: "medium", maxTokens: 8000, schema: SoundSchema, system: soundSystem, messages: [{ role: "user", content: soundUser(pairs) }] });
+    await kvSet("sounds", { at: Date.now(), based: pairs.length, sounds: (data.sounds || []).slice(0, 3).map((x) => ({ label: clip(x.label_ja, 40), examples: (x.examples || []).slice(0, 4).map((e) => clip(e, 60)),
+      tip: clip(x.tip_ja, 200), drill: (x.drill || []).slice(0, 3).map((d) => ({ en: clip(d.en, 120), ja: clip(d.ja, 120) })) })) });
+  } catch (e) { ui.sounds.err = "分析できませんでした。" + errCopy(e); }
+  ui.sounds.busy = false; emit();
+}
+
+/* ---------- the fixed-task check ---------- */
+const score5 = (n: number) => Math.min(5, Math.max(0, Math.round(Number(n) || 0)));
+/** Score a finished check and store the result. Returns its id. */
+export async function scoreCheck(answers: CheckAnswer[]): Promise<string> {
+  const { data } = await ai({ model: settings.reviewModel, effort: "medium", maxTokens: 8000, schema: CheckSchema, system: checkSystem, messages: [{ role: "user", content: checkUser(CHECK_TASKS, answers) }] });
+  const now = Date.now(), id = "k" + now.toString(36);
+  const timed = answers.filter((a) => a.text), recent = await db.heard.where("at").above(now - 30 * 86400000).toArray();
+  await db.checks.add({ id, at: now, answers, convey: score5(data.convey), grammar: score5(data.grammar), vocab: score5(data.vocab), cefr: data.cefr,
+    can: (data.can_ja || []).slice(0, 3).map((x) => clip(x, 80)), next: (data.next_ja || []).slice(0, 3).map((x) => clip(x, 80)), summary: clip(data.summary_ja, 240),
+    notes: (data.notes_ja || []).slice(0, answers.length).map((x) => clip(x, 120)),
+    words: answers.reduce((n, a) => n + countWords(a.text), 0), english: answers.filter((a) => a.text && isEnglish(a.text)).length,
+    ms: timed.length ? Math.round(timed.reduce((n, a) => n + a.ms, 0) / timed.length) : 0, heardRate: heardRate(recent) });
+  await markDay();
+  return id;
+}
+export const deleteCheck = (id: string) => db.checks.delete(id);
 
 /* ---------- settings: level, key, usage, backup ---------- */
 export const setLevel = (n: number) => kvSet("level", { n: Math.min(5, Math.max(1, n)), up: 0 });

@@ -1,4 +1,4 @@
-// The learner's data (data version 3). `Store` is all of it as one object: the shape of a backup file and the input and
+// The learner's data (data version 4). `Store` is all of it as one object: the shape of a backup file and the input and
 // output of migration (data.ts). In the database the same records live in tables and single-row values (db.ts).
 
 export type PhraseSrc = "course" | "scene" | "mistake";
@@ -24,7 +24,20 @@ export interface Stats { days: string[]; convs: number; recentScenes: string[] }
 export interface Level { n: number; up: number }
 export type Usage = Record<string, { in: number; out: number }>;
 
+/** What one conversation looked like, for the progress charts. `english` = learner turns said in English; `ms` = average time to answer. */
+export interface TalkLog { id: string; at: number; kind: string; turns: number; words: number; english: number; mistakes: number; hints: number; ms: number; level: number }
+/** One spoken attempt at a known sentence or word, as the speech recogniser heard it. `misses` pairs what was meant with what was heard. */
+export interface Heard { id: string; at: number; kind: "sentence" | "word"; phraseId?: string; target: string; heard: string; total: number; hit: number; misses: { want: string; got: string }[] }
+export interface CheckAnswer { task: string; text: string; ms: number; spoken: boolean }
+/** The result of one fixed-task check. Scores are 0 to 5. */
+export interface Check {
+  id: string; at: number; answers: CheckAnswer[]; convey: number; grammar: number; vocab: number; cefr: string;
+  can: string[]; next: string[]; summary: string; notes: string[]; words: number; english: number; ms: number; heardRate: number | null;
+}
+export interface SoundReport { at: number; based: number; sounds: { label: string; examples: string[]; tip: string; drill: { en: string; ja: string }[] }[] }
+
 export interface Store {
   v: number; profile: Profile; stats: Stats; level: Level; usage: Usage;
-  phrases: Record<string, Phrase>; course: Course | null; history: Course[]; scenes: Record<string, Scene>; people: Record<string, Person>;
+  phrases: Record<string, Phrase>; course: Course | null; history: Course[];
+  talks: Record<string, TalkLog>; heard: Record<string, Heard>; checks: Record<string, Check>; sounds: SoundReport | null; scenes: Record<string, Scene>; people: Record<string, Person>;
 }

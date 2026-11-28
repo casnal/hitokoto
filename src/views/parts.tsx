@@ -1,9 +1,10 @@
 // Small pieces shared by the screens.
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
-import { deleteMistake, dropSentence, fixSentence } from "../logic";
-import { micOK, say, synthOK, type Lang } from "../speech";
+import { deleteMistake, dropSentence, fixSentence, recordHeard } from "../logic";
+import { matchWords } from "../select";
+import { hush, listen, micOK, micStop, say, synthOK, type Lang } from "../speech";
 import { emit, key, shortDate, ui } from "../state";
 import type { Phrase } from "../types";
 
@@ -16,6 +17,7 @@ const PATHS: Record<string, ReactNode> = {
   talk: <><path d="M4 5h11a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H9l-4 3v-3.5A3 3 0 0 1 4 13z" /><path d="M18 9h1a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2v2.5L16 17" /></>,
   notes: <><rect x="5" y="3" width="15" height="18" rx="2" /><path d="M9 3v18M12.5 8h4M12.5 12h4" /></>,
   retry: <><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5" /><path d="M20 4v4.5h-4.5" /><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15.5" /><path d="M4 20v-4.5h4.5" /></>,
+  progress: <><path d="M4 19h16" /><path d="M5 15l4-4 3 3 6-7" /><path d="M15 7h3v3" /></>,
   settings: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></>,
 };
 export function Icon({ name }: { name: keyof typeof PATHS }) {
@@ -121,6 +123,77 @@ function OwnRow({ b }: { b: Phrase }) {
           </div>
         </DrawerContent>
       </Drawer>
+    </div>
+  );
+}
+
+/** A sentence with each word marked as heard or not heard by the speech recogniser. */
+export function HeardWords({ target, heard }: { target: string; heard: string }) {
+  const m = matchWords(target, heard);
+  return <>
+    <div className="heard" lang="en">{m.words.map((x, i) => <span key={i} className={"w " + (x.ok ? "ok" : "ng")}>{x.w}</span>)}</div>
+    <div className="tip">{m.total} 語のうち {m.hit} 語が通じました{m.hit === m.total ? "。" : "。色のついた単語は、別の言葉に聞き取られています。"}</div>
+  </>;
+}
+
+/** Say one word on its own. Without a sentence around it the recogniser cannot guess from context, so this is the stricter test. */
+export function WordDrill({ word }: { word: string }) {
+  const [state, setState] = useState<"idle" | "listening" | "done">("idle");
+  const [heard, setHeard] = useState("");
+  const [msg, setMsg] = useState("");
+  const latest = useRef("");
+  const ok = state === "done" && matchWords(word, heard).hit === 1;
+  const start = () => {
+    if (state === "listening") { micStop(); return; }
+    latest.current = ""; setHeard(""); setMsg(""); setState("listening");
+    listen("en-US", "", (t) => { latest.current = t; setHeard(t); }, (error) => {
+      setMsg(error); setState(latest.current ? "done" : "idle");
+      if (latest.current) void recordHeard("word", word, latest.current);
+    });
+  };
+  return (
+    <div className="drill">
+      <button className={"btn small" + (state === "listening" ? " rec" : "")} onClick={start} lang="en">{state === "listening" ? "聞いています…" : word}</button>
+      <Spk text={word} />
+      {state === "done" && <span className={ok ? "ok" : "err"}>{ok ? "通じました" : "「" + heard + "」と聞き取られました"}</span>}
+      {msg && <span className="err">{msg}</span>}
+    </div>
+  );
+}
+
+const canRecord = typeof window !== "undefined" && typeof MediaRecorder !== "undefined" && !!navigator.mediaDevices;
+/** Record your own voice and listen to it against the model. Nothing is stored or sent: the recording lives only until the card changes. */
+export function VoiceCompare({ text }: { text: string }) {
+  const [state, setState] = useState<"idle" | "rec" | "ready">("idle");
+  const [msg, setMsg] = useState("");
+  const rec = useRef<MediaRecorder | null>(null), url = useRef(""), timer = useRef(0);
+  if (!canRecord) return null;
+  const stop = () => { window.clearTimeout(timer.current); if (rec.current && rec.current.state !== "inactive") rec.current.stop(); };
+  const start = async () => {
+    if (state === "rec") return stop();
+    hush(); setMsg("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mr = new MediaRecorder(stream), chunks: Blob[] = [];
+      mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        if (url.current) URL.revokeObjectURL(url.current);
+        url.current = URL.createObjectURL(new Blob(chunks, { type: mr.mimeType }));
+        setState("ready");
+      };
+      rec.current = mr; mr.start(); setState("rec");
+      timer.current = window.setTimeout(stop, 8000);          // a sentence, not a speech
+    } catch { setMsg("録音できませんでした。マイクの許可を確かめてください。"); setState("idle"); }
+  };
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <div className="row">
+        <button className={"btn small" + (state === "rec" ? " rec" : "")} onClick={() => void start()}>{state === "rec" ? "止める" : "自分の声を録る"}</button>
+        <button className="btn small" disabled={state !== "ready"} onClick={() => { hush(); void new Audio(url.current).play(); }}>自分の声を聞く</button>
+        {synthOK && <button className="btn small" onClick={() => say(text)}>お手本を聞く</button>}
+      </div>
+      {msg && <div className="err">{msg}</div>}
     </div>
   );
 }

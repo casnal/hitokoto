@@ -94,7 +94,8 @@ test("repair drops references to missing steps and scenes", () => {
 test("v2: the course gets a number and an empty history; a later course is numbered after its history", () => {
   const v2 = { v: 2, course: { made: 1, steps: [{ id: "s1", title: "a", goal: "b", situation: "c", passed: true, tries: 1 }] }, phrases: { p: { id: "p", en: "Hi.", ja: "", src: "course", stepId: "s1" } } };
   const d = migrate(v2);
-  assert.equal(d.v, 3);
+  assert.equal(d.v, 4);
+  assert.deepEqual([d.talks, d.heard, d.checks, d.sounds], [{}, {}, {}, null]);
   assert.equal(d.course!.n, 1);
   assert.deepEqual(d.history, []);
   assert.equal(d.phrases.p.stepId, "s1");

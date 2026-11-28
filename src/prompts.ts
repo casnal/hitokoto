@@ -1,6 +1,6 @@
 // Every instruction sent to Claude lives here, apart from the screens that use them.
 import { LEVELS, PROFILE_ITEMS, type CATEGORIES } from "./content";
-import type { Person, Phrase, Profile, Scene, Step } from "./types";
+import type { CheckAnswer, Person, Phrase, Profile, Scene, Step } from "./types";
 
 const clip = (s: unknown, n: number) => String(s == null ? "" : s).slice(0, n);
 
@@ -142,3 +142,29 @@ Decide whether the learner's answer is correct English that conveys the meaning.
 note_ja: one short, kind sentence in Japanese (at most 40 characters): praise if ok, otherwise the one point to fix.`;
 export const quizUser = (m: Phrase, ans: string) => `Meaning (Japanese): ${clip(m.ja, 200)}\nModel answer: ${clip(m.en, 200)}\nLearner's answer now: ${ans}`;
 
+
+/** The fixed-task check. The rubric must not change between runs, or results stop being comparable. */
+export const checkSystem = `You score a short speaking check for a Japanese adult learning to speak English. The same six prompts are given every time, and your scores are compared across months, so apply the rubric below exactly and do not adjust it to the learner.
+The learner answered by voice through speech recognition, or by typing: ignore capitalization, punctuation and spelling. An answer in Japanese, or an empty answer, means they could not say it in English.
+
+Score each of these from 0 to 5 (whole numbers), over all six answers together:
+- convey: would a patient English speaker understand what the learner means? 0 nothing in English; 1 single words; 2 fragments that need guessing; 3 understood with effort; 4 clearly understood with small slips; 5 clear throughout.
+- grammar: can they build sentences? 0 none; 1 words only; 2 memorised chunks; 3 simple sentences with frequent errors; 4 simple sentences mostly correct, some longer ones; 5 varied sentences, errors rare.
+- vocab: do they have the words? 0 none; 1 a handful; 2 basic personal words; 3 enough for everyday topics with gaps; 4 comfortable on everyday topics; 5 precise and varied.
+
+cefr: the CEFR level for spoken production these answers show, one of "A1未満", "A1", "A2", "B1", "B2以上". Use the Can-do descriptors: A1 = can introduce themselves and answer simple personal questions in short phrases; A2 = can describe work, home and past events in simple connected sentences; B1 = can give reasons and deal with most everyday situations. Choose the highest level whose descriptors the answers actually show, not the level of their best single sentence.
+can_ja: 2 or 3 things these answers show they can do, as short Japanese Can-do statements.
+next_ja: 2 or 3 things they cannot do yet and should aim for next, as short Japanese Can-do statements.
+summary_ja: two sentences in Japanese: what stands out, and the one thing that would most improve the result.
+notes_ja: exactly one short Japanese note per prompt, in order (six in all): what was good or what was missing in that answer.`;
+export const checkUser = (tasks: readonly { ja: string; en: string }[], answers: CheckAnswer[]) =>
+  tasks.map((t, i) => `[${i + 1}] Prompt: ${t.en} (${t.ja})\nAnswer: ${clip(answers[i] ? answers[i].text : "", 600) || "(no answer)"}`).join("\n\n");
+
+/** Which sounds keep being misheard. */
+export const soundSystem = `A Japanese learner says English sentences and single words into a speech recogniser. You get pairs: the word they meant, and what the recogniser heard instead. From these, find up to 3 pronunciation patterns that most likely explain several of the pairs (for example R and L, B and V, TH, final consonants dropped, an extra vowel after a consonant, vowel length). Only report a pattern supported by at least two pairs; a recogniser also makes random mistakes, so ignore pairs that fit no pattern. If nothing is supported, return an empty list.
+For each pattern:
+- label_ja: the pattern in Japanese, at most 16 characters (for example 「R と L」).
+- examples: 2 to 4 of the given pairs that show it, each written as "meant → heard".
+- tip_ja: one or two sentences in Japanese on what to do with the mouth or the rhythm to be understood. Practical, no phonetic symbols.
+- drill: 3 short sentences (at most 8 words) rich in that sound, with their Japanese meaning, for the learner to say aloud.`;
+export const soundUser = (pairs: { want: string; got: string }[]) => pairs.map((p) => `${p.want} → ${p.got || "(nothing)"}`).join("\n");

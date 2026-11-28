@@ -64,3 +64,14 @@ export const LEVELS: Record<number, { name: string; en: string }> = {
   5: { name: "自然な会話", en: "reply_en is natural conversational English of 2 or 3 sentences, with open questions and the occasional common idiom, still clearly worded." },
 };
 export const START_LINE = "(Start the scene now with your first line.)";
+
+/** The fixed-task check: the same prompts every time, so results can be compared across months. `en` is read aloud. */
+export const CHECK_TASKS = [
+  { id: "intro", ja: "自己紹介をしてください。", en: "Please introduce yourself." },
+  { id: "work", ja: "仕事について話してください。", en: "What do you do? Tell me about your work." },
+  { id: "home", ja: "質問に答えてください。", en: "Where do you live, and how long have you lived there?" },
+  { id: "free", ja: "質問に答えてください。", en: "What do you like to do in your free time?" },
+  { id: "cafe", ja: "場面：あなたはカフェにいます。飲みものを1つ注文して、値段をきいてください。", en: "Hi there. What can I get for you?" },
+  { id: "past", ja: "昨日したことを話してください。", en: "What did you do yesterday?" },
+] as const;
+export const CHECK_INTERVALS = [{ days: 0, label: "案内しない" }, { days: 14, label: "2週間ごと" }, { days: 30, label: "1か月ごと" }, { days: 60, label: "2か月ごと" }] as const;

@@ -1,13 +1,14 @@
 // The installed-app shell: updates, offline notice, install prompt, keeping the screen on.
 import { toast } from "sonner";
 import { registerSW } from "virtual:pwa-register";
+import { checkActive } from "./check/effects";
 import { quizActive } from "./quiz/effects";
 import { hush } from "./speech";
 import { emit, ui } from "./state";
 import { talk, talkActive } from "./talk/effects";
 
 export const standalone = () => window.matchMedia("(display-mode: standalone)").matches;
-const busyNow = () => talkActive() || quizActive() || ui.plan.busy || !!ui.scene.busyId || ui.scene.adding || !!ui.fix.id || ui.editProfile;
+const busyNow = () => talkActive() || quizActive() || checkActive() || ui.plan.busy || !!ui.scene.busyId || ui.scene.adding || !!ui.fix.id || ui.editProfile;
 
 let applyUpdate: ((reload?: boolean) => Promise<void>) | null = null;
 export function updateNow() { if (applyUpdate) void applyUpdate(true); else location.reload(); }

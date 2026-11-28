@@ -6,13 +6,14 @@ import { openErr, streak, withErr } from "./select";
 import { emit, ui, useApp } from "./state";
 import { NotesView } from "./views/Notes";
 import { Icon } from "./views/parts";
+import { ProgressView } from "./views/Progress";
 import { RetryView } from "./views/Retry";
 import { SettingsView } from "./views/Settings";
 import { TalkView } from "./views/Talk";
 
-const VIEWS = ["talk", "notes", "retry", "settings"] as const;
+const VIEWS = ["talk", "notes", "retry", "progress", "settings"] as const;
 type View = (typeof VIEWS)[number];
-const TABS: { id: View; label: string }[] = [{ id: "talk", label: "会話" }, { id: "notes", label: "ノート" }, { id: "retry", label: "言い直し" }, { id: "settings", label: "設定" }];
+const TABS: { id: View; label: string }[] = [{ id: "talk", label: "会話" }, { id: "notes", label: "ノート" }, { id: "retry", label: "言い直し" }, { id: "progress", label: "上達" }, { id: "settings", label: "設定" }];
 const viewFromHash = (): View => { const h = location.hash.slice(1) as View; return VIEWS.includes(h) ? h : "talk"; };
 
 export function App() {
@@ -52,6 +53,7 @@ function Shell() {
         <main id="view-talk" className="stack" hidden={ui.view !== "talk"}><TalkView /></main>
         <main id="view-notes" className="stack" hidden={ui.view !== "notes"}>{ui.view === "notes" && <NotesView />}</main>
         <main id="view-retry" className="stack" hidden={ui.view !== "retry"}>{ui.view === "retry" && <RetryView />}</main>
+        <main id="view-progress" className="stack" hidden={ui.view !== "progress"}>{ui.view === "progress" && <ProgressView />}</main>
         <main id="view-settings" className="stack" hidden={ui.view !== "settings"}>{ui.view === "settings" && <SettingsView />}</main>
       </>
     </div>

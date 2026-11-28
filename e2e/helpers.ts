@@ -1,7 +1,7 @@
 import type { BrowserContext, Page } from "@playwright/test";
 
 type Reply = Record<string, unknown>;
-export interface Fake { systems: string[]; bodies: any[]; chat: (n: number) => Reply; plan: Reply; review: Reply; prep: Reply; fix: Reply; quiz: Reply }
+export interface Fake { systems: string[]; bodies: any[]; chat: (n: number) => Reply; plan: Reply; review: Reply; prep: Reply; fix: Reply; quiz: Reply; check: Reply; sounds: Reply }
 
 /** Answer every Claude API call from canned replies, chosen by what the system prompt is for. */
 export async function fakeClaude(context: BrowserContext, over: Partial<Fake> = {}): Promise<Fake> {
@@ -15,6 +15,8 @@ export async function fakeClaude(context: BrowserContext, over: Partial<Fake> = 
     prep: { title_ja: "懇親会の立ち話", goal_ja: "自社を一言で説明", situation_en: "You are an engineer at a conference party.", sentences: [{ en: "We build software for logistics companies.", ja: "物流会社向けのソフトを作っています。" }, { en: "What does your company do?", ja: "御社は何をしていますか？" }] },
     fix: { en: "I'm from Tokyo, Japan.", ja: "東京出身です。", fact_ja: "出身は東京と言う" },
     quiz: { ok: true, note_ja: "言えています。" },
+    check: { convey: 3, grammar: 2, vocab: 2, cefr: "A1", can_ja: ["名前と仕事を短い文で言える"], next_ja: ["過去のことを文で話す"], summary_ja: "自己紹介は伝わります。過去形を使えると伸びます。", notes_ja: ["名前が言えた", "役職が言えた", "場所が言えた", "趣味が言えた", "注文できた", "答えなし"] },
+    sounds: { sounds: [{ label_ja: "i と ee の長さ", examples: ["live → leave"], tip_ja: "live は短く、口をあまり横に引かずに言います。", drill: [{ en: "I live in this city.", ja: "この町に住んでいます。" }] }] },
     ...over,
   };
   let chats = 0;
@@ -26,6 +28,8 @@ export async function fakeClaude(context: BrowserContext, over: Partial<Fake> = 
       : s.includes("Turn it into a role-play") ? fake.prep
       : s.includes("One prepared sentence is wrong") ? fake.fix
       : s.includes("from memory") ? fake.quiz
+      : s.includes("score a short speaking check") ? fake.check
+      : s.includes("into a speech recogniser") ? fake.sounds
       : s.includes("connection test") ? { ok: true }
       : fake.chat(++chats);
     await route.fulfill({ status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*" },
@@ -49,10 +53,10 @@ export async function stored(page: Page): Promise<any> {
     const open = indexedDB.open("hitokoto");
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
-      const db = open.result, out: any = {}, names = ["phrases", "scenes", "people", "kv"];
+      const db = open.result, out: any = {}, names = ["phrases", "scenes", "people", "talks", "heard", "checks", "kv"];
       const tx = db.transaction(names, "readonly");
       names.forEach((n) => { const r = tx.objectStore(n).getAll(); r.onsuccess = () => { out[n] = r.result; }; });
-      tx.oncomplete = () => { db.close(); const kv = Object.fromEntries(out.kv.map((x: any) => [x.k, x.v])); resolve({ ...kv, phrases: out.phrases, scenes: out.scenes, people: out.people }); };
+      tx.oncomplete = () => { db.close(); const kv = Object.fromEntries(out.kv.map((x: any) => [x.k, x.v])); resolve({ ...kv, phrases: out.phrases, scenes: out.scenes, people: out.people, talks: out.talks, heard: out.heard, checks: out.checks }); };
     };
   }));
 }
@@ -75,3 +79,14 @@ export const V1 = {
     m2: { id: "m2", said: "I CTO", correct: "I'm the CTO.", ja: "CTOです。", reason: "am が必要", cat: "動詞の形", at: 30, first: 30, count: 1, ok: 0, mastered: false } },
   people: { p1: { id: "p1", name: "Mia", ja: "同僚", memory: ["a"], last: "x", meets: 1, at: 100 }, p2: { id: "p2", name: "Mia", ja: "同僚", memory: ["b"], last: "y", meets: 1, at: 200 } },
 };
+
+/** A microphone that hears whatever the test last set with `hear()` (default "I CTO"). */
+export async function fakeMic(page: Page) {
+  await page.addInitScript(() => {
+    class FakeSR { lang = ""; onresult: any; onend: any;
+      start() { setTimeout(() => { this.onresult?.({ results: [Object.assign([{ transcript: (window as any).__hear ?? "I CTO" }], { isFinal: true })] }); this.onend?.(); }, 100); }
+      stop() { this.onend?.(); } }
+    (window as any).SpeechRecognition = FakeSR;
+  });
+}
+export const hear = (page: Page, text: string) => page.evaluate((t) => { (window as any).__hear = t; }, text);

@@ -21,7 +21,7 @@ function effects(prev: QuizState, next: QuizState, e: QuizEvent, dispatch: (e: Q
   }
   if (next.tag === "checking" && prev.tag !== "checking") {
     const run = next.run;
-    judgeCard(next.id, next.answer, next.gaveUp).then(
+    judgeCard(next.id, next.answer, next.gaveUp, next.spoken).then(
       (r) => { dispatch({ type: "CHECKED", run, ok: r.ok, note: r.note, mastered: r.mastered }); if (!r.ok) say(r.en); },
       (err) => dispatch({ type: "CHECK_FAILED", run, error: errCopy(err) }));
   }

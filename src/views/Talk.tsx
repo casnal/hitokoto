@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CATEGORIES, HELPERS, LEVELS, PROFILE, PROFILE_ITEMS } from "../content";
 import { useData, type Data } from "../data-context";
 import { addReviewFact, addScene, deletePerson, deleteScene, makePlan, prepareScene, removeFact, saveProfileFields } from "../logic";
-import { levelOf, ownPhrases } from "../select";
+import { checkDue, levelOf, ownPhrases } from "../select";
 import { micOK, say, synthOK } from "../speech";
 import { emit, key, saveSettings, settings, shortDate, ui } from "../state";
 import { discardSavedTalk, finishTalk, leaveTalk, resumeTalk, retryOpening, savedTalk, send, startTalk, talk } from "../talk/effects";
@@ -49,6 +49,11 @@ function Start() {
       </div>
     </div>}
     {!filled && <ProfileForm />}
+    {hasKey && checkDue(d.checks.length ? d.checks[d.checks.length - 1].at : null, d.stats.convs, settings.checkDays) && <div className="card">
+      <h3>定点チェックの時期です</h3>
+      <p className="tip">同じ6つの問いに答えて、話す力の伸びを見ます。5分ほどです。</p>
+      <a className="btn" href="#progress" style={{ textDecoration: "none" }}>上達タブをひらく</a>
+    </div>}
     <CourseCard />
     <ScenesSection />
     {people.length > 0 && <div className="stack" style={{ gap: 10 }}>

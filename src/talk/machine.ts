@@ -4,7 +4,8 @@ import type { ChatReply } from "../ai";
 import type { Lang } from "../speech";
 import type { Partner } from "../types";
 
-export interface TalkItem { who: "ai" | "me"; text?: string; en?: string; ja?: string; hints?: { en: string; ja: string }[]; showJa?: boolean }
+/** `ms` on a learner line is how long they took to answer. */
+export interface TalkItem { who: "ai" | "me"; ms?: number; text?: string; en?: string; ja?: string; hints?: { en: string; ja: string }[]; showJa?: boolean }
 export interface ReviewResult {
   summary: string; good: string[]; ids: string[]; retries: { id: string; ok: boolean }[]; facts: string[];
   step?: { title: string; passed: boolean; courseDone: boolean }; scene?: { title: string; passed: boolean }; person?: string;
@@ -44,7 +45,7 @@ export type TalkEvent =
   | { type: "MIC_STOP" }
   | { type: "MIC_TEXT"; text: string }
   | { type: "MIC_END"; error: string }
-  | { type: "SEND"; text: string; run: number }
+  | { type: "SEND"; text: string; run: number; ms?: number }
   | { type: "RETRY"; run: number }
   | { type: "FINISH"; run: number }
   | { type: "REVIEW_OK"; run: number; result: ReviewResult }
@@ -109,7 +110,7 @@ export function transition(s: TalkState, e: TalkEvent): TalkState {
       const text = clip(e.text.trim(), 600);
       if (!isTurn(s) || !text) return s;
       if (!s.ctx.items.length) return { tag: "waiting", ctx: s.ctx, run: e.run, draft: text };     // the opening line never arrived: fetch it first, keep the text
-      return { tag: "waiting", run: e.run, draft: "", ctx: { ...s.ctx, msgs: [...s.ctx.msgs, { role: "user", content: text }], items: [...s.ctx.items, { who: "me", text }] } };
+      return { tag: "waiting", run: e.run, draft: "", ctx: { ...s.ctx, msgs: [...s.ctx.msgs, { role: "user", content: text }], items: [...s.ctx.items, { who: "me", text, ms: e.ms }] } };
     }
     case "RETRY": return s.tag === "ready" && !s.ctx.items.length ? { tag: "waiting", ctx: s.ctx, run: e.run, draft: s.draft } : s;
 

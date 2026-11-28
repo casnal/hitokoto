@@ -14,8 +14,8 @@ export const K = { settings: "hitokoto-settings", key: "hitokoto-api-key", talk:
 
 /* ---------- settings and key (small, synchronous, kept in localStorage) ---------- */
 export type Theme = "system" | "light" | "dark";
-export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey; theme: Theme }
-export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus", theme: "system" } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
+export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey; theme: Theme; checkDays: number }
+export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus", theme: "system", checkDays: 30 } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
 export const saveSettings = () => { lsSet(K.settings, settings); emit(); };
 
 export const key = { value: (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })() };
@@ -25,11 +25,12 @@ export function setKey(v: string) { key.value = v; try { if (v) localStorage.set
 export const ui = {
   ready: false,
   fatal: "",
-  view: "talk" as "talk" | "notes" | "retry" | "settings",
+  view: "talk" as "talk" | "notes" | "retry" | "progress" | "settings",
   editProfile: false,
   plan: { busy: false, err: "", sel: null as string | null, open: false, past: false },
   scene: { adding: false, busyId: "", err: "", open: "" },
   fix: { id: "", busy: false, err: "" },
+  sounds: { busy: false, err: "" },
   quizMode: "" as "" | "mistake" | "bank",
   notes: { cat: null as string | null, sort: "new" as "new" | "many" },
   set: { keyMsg: "", keyOk: false, testing: false, backupMsg: "", pending: null as Store | null },

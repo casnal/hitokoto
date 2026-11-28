@@ -23,7 +23,7 @@ test("checking needs an answer; the result shows it; NEXT moves on", () => {
   const empty = answering();
   expect(transition(empty, { type: "CHECK", run: 2 })).toBe(empty);
   const checking = run(empty, { type: "ANSWER", text: " i live in sapporo " }, { type: "CHECK", run: 2 });
-  expect(checking).toEqual({ tag: "checking", id: "a", answer: "i live in sapporo", run: 2, gaveUp: false });
+  expect(checking).toEqual({ tag: "checking", id: "a", answer: "i live in sapporo", spoken: false, run: 2, gaveUp: false });
   expect(transition(checking, { type: "ANSWER", text: "x" })).toBe(checking);
   const result = transition(checking, { type: "CHECKED", run: 2, ok: true, note: "よし", mastered: false });
   expect(result).toMatchObject({ tag: "result", ok: true, answer: "i live in sapporo" });
@@ -42,7 +42,10 @@ test("the microphone fills the answer, and typing is ignored while it is open", 
   const s = run(answering(), { type: "ANSWER", text: "I" }, { type: "MIC_START" });
   expect(s).toMatchObject({ listening: true });
   expect(transition(s, { type: "ANSWER", text: "typed" })).toBe(s);
-  expect(run(s, { type: "MIC_TEXT", text: "I live here" }, { type: "MIC_END", error: "" })).toMatchObject({ tag: "answering", answer: "I live here", listening: false });
+  const heard = run(s, { type: "MIC_TEXT", text: "I live here" }, { type: "MIC_END", error: "" });
+  expect(heard).toMatchObject({ tag: "answering", answer: "I live here", listening: false, spoken: true });
+  expect(transition(heard, { type: "CHECK", run: 2 })).toMatchObject({ tag: "checking", spoken: true });
+  expect(transition(heard, { type: "ANSWER", text: "I live here." })).toMatchObject({ spoken: false });      // edited by hand: no longer a spoken answer
   expect(transition(answering(), { type: "MIC_TEXT", text: "x" })).toEqual(answering());
 });
 test("RESET clears any card", () => {

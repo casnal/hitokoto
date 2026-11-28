@@ -53,6 +53,16 @@ export const ScenePrepSchema = z.object({
   sentences: z.array(z.object({ en: z.string(), ja: z.string() })),
 });
 export const FixSchema = z.object({ en: z.string(), ja: z.string(), fact_ja: z.string() });
+export const CEFR = ["A1未満", "A1", "A2", "B1", "B2以上"] as const;
+export const CheckSchema = z.object({
+  convey: z.number(), grammar: z.number(), vocab: z.number(),
+  cefr: z.enum(CEFR),
+  can_ja: z.array(z.string()), next_ja: z.array(z.string()),
+  summary_ja: z.string(), notes_ja: z.array(z.string()),
+});
+export const SoundSchema = z.object({
+  sounds: z.array(z.object({ label_ja: z.string(), examples: z.array(z.string()), tip_ja: z.string(), drill: z.array(z.object({ en: z.string(), ja: z.string() })) })),
+});
 export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
 export const PingSchema = z.object({ ok: z.boolean() });
 

@@ -4,7 +4,8 @@ import { check, copied, giveUp, next, pickNext, quiz, setQuizMode } from "../qui
 import { openErr, openOwn, ownPhrases, withErr } from "../select";
 import { micOK, say, synthOK } from "../speech";
 import { ui } from "../state";
-import { Icon, MicButtons, Spk } from "./parts";
+import { matchWords } from "../select";
+import { HeardWords, Icon, MicButtons, Spk, VoiceCompare, WordDrill } from "./parts";
 
 export function RetryView() {
   const { phrases, scenes, course } = useData(), steps = course ? course.steps : [];
@@ -48,6 +49,7 @@ export function RetryView() {
           <button className="btn" onClick={() => say(m.en)}><Icon name="speaker" />聞く</button>
           <button className="btn" onClick={() => say(m.en, { slow: true })}><Icon name="slow" />ゆっくり</button>
         </div>}
+        <VoiceCompare text={m.en} />
         <button className="btn primary" onClick={copied}>3回まねして言えた → 次へ</button>
       </> : <>
         <h3>これを英語で言うと？</h3>
@@ -61,6 +63,15 @@ export function RetryView() {
           <h3>お手本</h3>
           <div className="correct" lang="en"><span>{m.en}</span><Spk text={m.en} /></div>
           {m.err && m.err.reason && <div className="reason">{m.err.reason}</div>}
+          {q.spoken && !q.gaveUp && <div className="stack" style={{ gap: 8 }}>
+            <h3>通じたか（マイクが聞き取った結果）</h3>
+            <HeardWords target={m.en} heard={q.answer} />
+            {matchWords(m.en, q.answer).misses.length > 0 && <>
+              <div className="tip">通じなかった単語を、単語だけで言ってみましょう。文の中より判定が厳しくなります。</div>
+              {matchWords(m.en, q.answer).misses.map((x, i) => <WordDrill key={i + x.want} word={x.want} />)}
+            </>}
+          </div>}
+          <VoiceCompare text={m.en} />
           <div className="row"><button className="btn primary wide" onClick={next}>{open.length ? "次へ" : "おわり"}</button></div>
         </> : <>
           {/* answering, or checking the answer */}

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Progress } from "@/components/ui/progress";
 import { MODELS, type ModelKey } from "../ai";
-import { LEVELS } from "../content";
+import { CHECK_INTERVALS, LEVELS } from "../content";
 import { useData } from "../data-context";
 import { applyImport, deleteCourse, exportBackup, importBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
 import { levelOf, ownPhrases } from "../select";
@@ -82,6 +82,17 @@ export function SettingsView() {
         <button className="btn wide" disabled={lv <= 1} onClick={() => void setLevel(lv - 1)}>やさしくする</button>
         <button className="btn wide" disabled={lv >= 5} onClick={() => void setLevel(lv + 1)}>むずかしくする</button>
       </div>
+    </div>
+
+    <div className="card">
+      <h3>定点チェック</h3>
+      <div className="field">
+        <label htmlFor="check-days">案内する間隔</label>
+        <select id="check-days" value={settings.checkDays} onChange={(e) => { settings.checkDays = Number(e.target.value); saveSettings(); }}>
+          {CHECK_INTERVALS.map((x) => <option key={x.days} value={x.days}>{x.label}</option>)}
+        </select>
+      </div>
+      <p className="tip">同じ課題に答えて、話す力の伸びを見るチェックです。時期が来ると会話タブと上達タブで案内します。受けるかどうかは自由で、上達タブからいつでも受けられます。</p>
     </div>
 
     {d.course && <div className="card">
