@@ -7,7 +7,7 @@ import {
 } from "../logic";
 import { levelOf, ownPhrases } from "../select";
 import { micOK, say, synthOK } from "../speech";
-import { emit, key, saveSettings, settings, ui, type Talk } from "../state";
+import { emit, key, saveSettings, settings, shortDate, ui, type Talk } from "../state";
 import type { Scene } from "../types";
 import { ConfirmButton, Icon, MicButtons, MistakeCard, OwnList } from "./parts";
 
@@ -128,25 +128,29 @@ function ProfileForm() {
 }
 
 function CourseCard() {
-  const d = useData(), steps = d.course ? d.course.steps : [], plan = ui.plan, hasKey = !!key.value;
-  if (!steps.length) {
+  const d = useData(), course = d.course, plan = ui.plan, hasKey = !!key.value;
+  const past = d.history.length > 0 && <PastCourses />;
+  if (!course) {
     if (!profileFilled(d)) return null;
-    return (
+    return <>
       <div className="card">
         <h2>あなた専用のコースを作る</h2>
         <p className="tip">プロフィールをもとに、10ステップの会話コースと、あなたが実際に言う文（約40個）を作ります。1分ほどかかり、ふり返り用のモデルを1回使います。</p>
-        <button className="btn primary" disabled={!hasKey || plan.busy} onClick={() => void makePlan()}>{plan.busy ? "作っています…（1分ほど）" : "コースを作る"}</button>
+        <button className="btn primary" disabled={!hasKey || plan.busy} onClick={() => void makePlan("first")}>{plan.busy ? "作っています…（1分ほど）" : "コースを作る"}</button>
         {plan.err && <div className="err" role="alert">{plan.err}</div>}
       </div>
-    );
+      {past}
+    </>;
   }
-  const passed = steps.filter((x) => x.passed).length;
-  const cur = steps.find((x) => x.id === plan.sel) || steps.find((x) => !x.passed) || steps[steps.length - 1];
-  const own = ownPhrases(d.phrases).filter((p) => p.stepId === cur.id);
-  return (
+  const steps = course.steps, passed = steps.filter((x) => x.passed).length, done = passed === steps.length;
+  const picked = steps.find((x) => x.id === plan.sel);
+  const cur = picked || steps.find((x) => !x.passed) || steps[steps.length - 1];
+  const mine = ownPhrases(d.phrases).filter((p) => p.stepId && steps.some((x) => x.id === p.stepId));
+  const own = mine.filter((p) => p.stepId === cur.id);
+  return <>
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
-        <h3>あなたのコース　{passed} / {steps.length}</h3>
+        <h3>あなたのコース {course.n}　{passed} / {steps.length}</h3>
         <button className="btn ghost small" onClick={() => { plan.open = !plan.open; emit(); }}>{plan.open ? "とじる" : "すべてのステップ"}</button>
       </div>
       {plan.open && <div className="steps-list">
@@ -156,17 +160,54 @@ function CourseCard() {
           </button>
         ))}
       </div>}
-      <div>
-        <div className="tip">ステップ {steps.indexOf(cur) + 1}{cur.passed ? "（達成済み）" : ""}</div>
-        <h2>{cur.title}</h2>
-        <div className="goal-line">目標：{cur.goal}</div>
+      {done && !picked ? <>
+        {/* every step passed: say what was achieved, and offer the course that follows from it */}
+        <h2>コース {course.n} を修了しました</h2>
+        <div className="good-list">
+          <div>{steps.length} ステップすべての目標を達成しました。</div>
+          <div>このコースの文：{mine.length} 個のうち {mine.filter((p) => p.mastered).length} 個が「言える」になっています。</div>
+          {mine.some((p) => !p.mastered) && <div>まだの {mine.filter((p) => !p.mastered).length} 個は、次のコースの最初のステップ（復習）に持ち越します。</div>}
+        </div>
+        <p className="tip">次のコースは、いまのレベル（{levelOf(d.level)}）、まちがいノートで多かった種類、会話から増えたプロフィール、登録した場面をもとに作ります。前のコースは「これまでのコース」に残り、いつでも話し直せます。</p>
+        <button className="btn primary" disabled={!hasKey || plan.busy} onClick={() => void makePlan("next")}>{plan.busy ? "作っています…（1分ほど）" : "次のコースを作る"}</button>
+        {plan.err && <div className="err" role="alert">{plan.err}</div>}
+      </> : <>
+        <div>
+          <div className="tip">ステップ {steps.indexOf(cur) + 1}{cur.passed ? "（達成済み）" : ""}</div>
+          <h2>{cur.title}</h2>
+          <div className="goal-line">目標：{cur.goal}</div>
+        </div>
+        {own.length > 0 && <><h3>このステップで使う、あなたの文（先に聞いて、まねしてみよう）</h3><OwnList own={own} /></>}
+        <button className="btn primary" disabled={!hasKey} onClick={() => void startTalk({ step: cur })}>このステップを話す</button>
+      </>}
+    </div>
+    {past}
+  </>;
+}
+/** Finished courses: any step can be talked through again. */
+function PastCourses() {
+  const d = useData(), plan = ui.plan, hasKey = !!key.value;
+  return (
+    <div className="card">
+      <div className="row" style={{ justifyContent: "space-between" }}>
+        <h3>これまでのコース（{d.history.length}）</h3>
+        <button className="btn ghost small" onClick={() => { plan.past = !plan.past; emit(); }}>{plan.past ? "とじる" : "ひらく"}</button>
       </div>
-      {own.length > 0 && <><h3>このステップで使う、あなたの文（先に聞いて、まねしてみよう）</h3><OwnList own={own} /></>}
-      <button className="btn primary" disabled={!hasKey} onClick={() => void startTalk({ step: cur })}>このステップを話す</button>
+      {plan.past && [...d.history].reverse().map((c) => (
+        <div className="stack" style={{ gap: 4 }} key={c.n}>
+          <div className="tip">コース {c.n}{c.doneAt ? "（" + shortDate(c.doneAt) + " 修了）" : ""}</div>
+          <div className="steps-list">
+            {c.steps.map((x) => (
+              <button key={x.id} className="step" disabled={!hasKey} onClick={() => void startTalk({ step: x })}>
+                <span className={"step-n" + (x.passed ? " done" : "")}>{x.passed ? "✓" : "・"}</span><span>{x.title}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
-
 function ScenesSection() {
   const sc = ui.scene, scenes = [...useData().scenes].sort((a, b) => b.at - a.at);
   return (
@@ -290,7 +331,8 @@ function Review({ t }: { t: Talk }) {
   const phraseById = (id: string) => d.phrases.find((p) => p.id === id);
   const person = r.person ? d.people.find((x) => x.id === r.person) : undefined;
   const notes: string[] = [];
-  if (r.step) notes.push(r.step.passed ? "コースの「" + r.step.title + "」を達成しました。次のステップに進めます。" : "コースの「" + r.step.title + "」は、目標まであと少し。もう一度話してみましょう。");
+  if (r.step && r.step.courseDone) notes.push("「" + r.step.title + "」を達成し、コースのすべてのステップを終えました。会話タブで次のコースを作れます。");
+  else if (r.step) notes.push(r.step.passed ? "コースの「" + r.step.title + "」を達成しました。次のステップに進めます。" : "コースの「" + r.step.title + "」は、目標まであと少し。もう一度話してみましょう。");
   if (r.scene) notes.push(r.scene.passed ? "「" + r.scene.title + "」の目標を達成しました。何度でも話せます。" : "「" + r.scene.title + "」は、目標まであと少し。もう一度話してみましょう。");
   if (r.level && r.level.to > r.level.from) notes.push("レベルが " + r.level.from + " → " + r.level.to + " に上がりました。次から相手の話が少し長くなります。");
   else if (r.level && r.level.to < r.level.from) notes.push("次の会話は、相手がもう少しやさしく話します（レベル " + r.level.from + " → " + r.level.to + "）。");

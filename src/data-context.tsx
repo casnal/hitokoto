@@ -19,7 +19,7 @@ export function DataProvider({ children, fallback }: { children: ReactNode; fall
   if (!phrases || !scenes || !people || !kv) return <>{fallback}</>;
   const e = emptyStore(), m = new Map(kv.map((r) => [r.k, r.v]));
   const get = <K extends keyof Omit<KV, "meta">>(k: K): KV[K] => (m.has(k) ? m.get(k) : e[k]) as KV[K];
-  const data: Data = { phrases, scenes, people, profile: get("profile"), stats: get("stats"), level: get("level"), usage: get("usage"), course: get("course") };
+  const data: Data = { phrases, scenes, people, profile: get("profile"), stats: get("stats"), level: get("level"), usage: get("usage"), course: get("course"), history: get("history") };
   live.level = levelOf(data.level);          // the speech module reads this for its speaking rate
   return <Ctx.Provider value={data}>{children}</Ctx.Provider>;
 }

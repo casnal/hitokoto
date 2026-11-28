@@ -4,7 +4,7 @@ import { askJSON, CATS, ChatSchema, FixSchema, MODELS, PingSchema, PlanSchema, Q
 import { START_LINE } from "./content";
 import { migrate, norm, VERSION } from "./data";
 import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll } from "./db";
-import { chatRules, fixSystem, fixUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
+import { chatRules, fixSystem, fixUser, planNextRules, planNextUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
 import { dayStr, errCount, levelOf, nextLevel, openErr, openOwn, pickQuiz, pickTargets, practised, withToday } from "./select";
 import { hush, micStop, say } from "./speech";
 import { clip, emit, K, key, lsDel, lsGet, lsSet, settings, ui, type ReviewResult, type Talk } from "./state";
@@ -191,12 +191,16 @@ function applyReview(t: Talk, data: ReviewReply): Promise<ReviewResult> {
 
     // the course step or registered scene, if this was one; it keeps its own character
     const partner = t.partner && t.partner.name ? { name: t.partner.name, ja: t.partner.ja } : null;
-    const course = await kvGet("course"), step = course ? course.steps.find((x) => x.id === t.stepId) : undefined;
-    if (course && step) {
+    // (a step of a finished course can be talked through again, so look in the history too)
+    const course = await kvGet("course"), history = await kvGet("history");
+    const step = [...(course ? [course] : []), ...history].flatMap((c) => c.steps).find((x) => x.id === t.stepId);
+    if (step) {
       step.tries = (step.tries || 0) + 1; if (t.done) step.passed = true;
       if (!step.partner && partner) step.partner = partner;
-      await kvSet("course", course);
-      out.step = { title: step.title, passed: step.passed }; ui.plan.sel = null;
+      await kvSet("course", course); await kvSet("history", history);
+      const current = !!course && course.steps.includes(step);
+      out.step = { title: step.title, passed: step.passed, courseDone: current && course.steps.every((x) => x.passed) };
+      ui.plan.sel = null;
     }
     const mine = t.sceneId ? await db.scenes.get(t.sceneId) : undefined;
     if (mine) {
@@ -293,38 +297,68 @@ export async function deleteMistake(m: Phrase) {
 }
 
 /* ---------- the personal plan: a course for this learner, and the sentences they will need ---------- */
-export async function makePlan() {
+/**
+ * "first": no course yet.  "redo": replace the current course with another at the same number.
+ * "next": the current course is finished; archive it and build the following one from how it went.
+ */
+export async function makePlan(mode: "first" | "redo" | "next") {
   if (ui.plan.busy) return;
-  ui.plan.busy = true; ui.plan.err = ""; emit();
+  ui.plan.busy = true; ui.plan.err = ""; ui.plan.confirm = ""; emit();
   try {
-    const existing = (await db.phrases.where("src").equals("course").toArray());
-    const { data } = await ai({ model: settings.reviewModel, system: planSystem, messages: [{ role: "user", content: planUser(await kvGet("profile"), existing) }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
+    const [all, profile, course, history, level, scenes] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("course"), kvGet("history"), kvGet("level"), db.scenes.toArray()]);
+    const next = mode === "next" && !!course;
+    const curIds = new Set(course ? course.steps.map((x) => x.id) : []);
+    const current = all.filter((p) => p.src === "course" && p.stepId && curIds.has(p.stepId));    // sentences of the course being replaced
+    const carried = next ? current.filter((p) => !p.mastered) : [];
+    let system = planSystem, user = planUser(profile, next ? [] : current);
+    if (next) {
+      const cats = new Map<string, number>();
+      all.forEach((p) => { if (p.err) cats.set(p.err.cat, (cats.get(p.err.cat) || 0) + p.err.count); });
+      system += planNextRules;
+      user += planNextUser({ n: course.n + 1, level: levelOf(level), before: [...history, course].flatMap((c) => c.steps.map((x) => x.title + "（" + x.goal + "）")),
+        mistakeCats: [...cats.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3), scenes: scenes.map((x) => x.title + "：" + clip(x.text, 80)), carried });
+    }
+    const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
     const now = Date.now();
     const steps = (data.course || []).slice(0, 12).map((c, i) => ({ id: "s" + now.toString(36) + i, title: clip(c.title_ja, 40), goal: clip(c.goal_ja, 60), situation: clip(c.situation_en, 500), passed: false, tries: 0 }));
     if (!steps.length) throw { code: "bad_output" };
     await db.transaction("rw", db.phrases, db.kv, async () => {
-      // Course sentences are re-attached by wording, so practice already done carries over to the new course.
-      const all = await db.phrases.toArray();
-      const old = new Map(all.filter((p) => p.src === "course").map((p) => [norm(p.en), p]));
-      const taken = new Set(all.filter((p) => p.src !== "course").map((p) => norm(p.en)));
-      const puts: Phrase[] = [];
+      const puts: Phrase[] = [], gone: string[] = [];
+      const old = new Map(current.map((p) => [norm(p.en), p]));
+      const taken = new Set(all.filter((p) => !old.has(norm(p.en))).map((p) => norm(p.en)));        // wording already used elsewhere
+      if (next) {
+        carried.forEach((p) => puts.push({ ...p, stepId: steps[0].id }));      // unfinished sentences come along, on the review step
+        old.forEach((_p, k) => taken.add(k));                                  // mastered ones stay with the finished course
+        old.clear();
+      }
       (data.sentences || []).slice(0, 60).forEach((x, i) => {
         const en = clip(x.en, 200).trim(), k = norm(en); if (!en || taken.has(k)) return;
         taken.add(k);
         const step = steps[Math.min(steps.length - 1, Math.max(0, Math.round(Number(x.step) || 0)))], prev = old.get(k);
-        if (prev) { puts.push({ ...prev, stepId: step.id, ja: clip(x.ja, 200) }); old.delete(k); }
+        if (prev) { puts.push({ ...prev, stepId: step.id, ja: clip(x.ja, 200) }); old.delete(k); }      // same wording: practice carries over
         else puts.push({ id: "p" + now.toString(36) + "k" + i, en, ja: clip(x.ja, 200), src: "course", stepId: step.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now });
       });
-      // not in the new course: keep only what was practised, without a step
-      const gone: string[] = [];
+      // a redone course: sentences it no longer has are kept only if practised, without a step
       old.forEach((p) => { if (practised(p)) { const { stepId: _drop, ...rest } = p; puts.push(rest); } else gone.push(p.id); });
       await db.phrases.bulkDelete(gone);
       await db.phrases.bulkPut(puts);
-      await kvSet("course", { made: now, steps });
+      if (next) await kvSet("history", [...history, { ...course, doneAt: now }]);
+      await kvSet("course", { n: next ? course.n + 1 : course ? course.n : history.length + 1, made: now, steps });
     });
-    ui.plan.sel = null;
+    ui.plan.sel = null; ui.plan.open = false;
   } catch (e) { ui.plan.err = "作れませんでした。" + errCopy(e); }
   ui.plan.busy = false; emit();
+}
+/** Remove the current course. Finished courses stay in the history; practised sentences stay as the learner's own. */
+export async function deleteCourse() {
+  await db.transaction("rw", db.phrases, db.kv, async () => {
+    const course = await kvGet("course"); if (!course) return;
+    const ids = course.steps.map((x) => x.id);
+    await db.phrases.where("stepId").anyOf(ids).filter((p) => !practised(p)).delete();
+    await db.phrases.where("stepId").anyOf(ids).modify((p) => { delete p.stepId; });
+    await kvSet("course", null);
+  });
+  ui.plan.sel = null; ui.plan.confirm = ""; emit();
 }
 
 /* ---------- say-it-again practice ---------- */

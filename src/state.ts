@@ -24,7 +24,7 @@ export function setKey(v: string) { key.value = v; try { if (v) localStorage.set
 export interface TalkItem { who: "ai" | "me"; text?: string; en?: string; ja?: string; hints?: { en: string; ja: string }[]; showJa?: boolean }
 export interface ReviewResult {
   summary: string; good: string[]; ids: string[]; retries: { id: string; ok: boolean }[]; facts: string[];
-  step?: { title: string; passed: boolean }; scene?: { title: string; passed: boolean }; person?: string;
+  step?: { title: string; passed: boolean; courseDone: boolean }; scene?: { title: string; passed: boolean }; person?: string;
   level?: { from: number; to: number; almost: boolean };
 }
 export interface Talk {
@@ -41,7 +41,7 @@ export const ui = {
   view: "talk" as "talk" | "notes" | "retry" | "settings",
   talk: null as Talk | null,
   editProfile: false,
-  plan: { busy: false, err: "", sel: null as string | null, open: false },
+  plan: { busy: false, err: "", sel: null as string | null, open: false, past: false, confirm: "" as "" | "redo" | "delete" },
   scene: { adding: false, busyId: "", err: "", open: "" },
   fix: { id: "", busy: false, err: "" },
   quiz: null as Quiz | null,

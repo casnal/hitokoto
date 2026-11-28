@@ -4,11 +4,11 @@ import type { Store } from "./types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- input here is untrusted data of unknown shape */
 type Any = any;
-export const VERSION = 2;
+export const VERSION = 3;
 
 export function emptyStore(): Store {
   return { v: VERSION, profile: { fields: {}, facts: [] }, stats: { days: [], convs: 0, recentScenes: [] }, level: { n: 2, up: 0 },
-    usage: {}, phrases: {}, course: null, scenes: {}, people: {} };
+    usage: {}, phrases: {}, course: null, history: [], scenes: {}, people: {} };
 }
 
 export const norm = (s: unknown) => String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -39,7 +39,7 @@ function v1to2(o: Any): Store {
   out.usage = obj(o.usage);
 
   const steps = arr(obj(o.course).steps).map((s: Any, i: number) => ({ id: str(s.id) || "s" + i, title: str(s.title), goal: str(s.goal), situation: str(s.situation), passed: !!s.passed, tries: num(s.tries) }));
-  if (steps.length) out.course = { made: num(obj(o.course).made), steps };
+  if (steps.length) out.course = { n: 1, made: num(obj(o.course).made), steps };
 
   for (const [id, s] of Object.entries<Any>(obj(o.scenes))) if (s && s.text) out.scenes[id] = { ...s, id };
 
@@ -78,14 +78,18 @@ function v1to2(o: Any): Store {
 /** Fill in anything missing and drop references to things that no longer exist. Safe to run any time. */
 export function repair(input: unknown): Store {
   const d: Any = Object.assign(emptyStore(), obj(input));
-  d.v = Math.max(VERSION, num(d.v, VERSION));
+  d.v = Math.max(VERSION, num(d.v, VERSION));   // versions 2 and 3 differ only in fields that are filled in below
   d.profile = { fields: obj(obj(d.profile).fields), facts: arr(obj(d.profile).facts).filter((f: Any) => f && str(f.text).trim()) };
   d.profile.facts.forEach((f: Any, i: number) => { if (!f.id) f.id = "f" + i; if (f.src !== "fix") f.src = "talk"; });
   d.stats = { days: arr(obj(d.stats).days).map(str), convs: num(obj(d.stats).convs), recentScenes: arr(obj(d.stats).recentScenes).map(str).slice(-5) };
   d.level = { n: Math.min(5, Math.max(1, Math.round(num(obj(d.level).n, 2)))), up: num(obj(d.level).up) };
   d.usage = obj(d.usage); d.scenes = obj(d.scenes); d.people = obj(d.people); d.phrases = obj(d.phrases);
+  // version 3: courses are numbered, and finished ones are kept in `history`
   if (d.course && !arr(d.course.steps).length) d.course = null;
-  const stepIds = new Set<string>(d.course ? d.course.steps.map((s: Any) => s.id) : []);
+  d.history = arr(d.history).filter((c: Any) => c && arr(c.steps).length);
+  d.history.forEach((c: Any, i: number) => { c.n = num(c.n, i + 1); });
+  if (d.course) d.course.n = num(d.course.n, d.history.length + 1);
+  const stepIds = new Set<string>([...(d.course ? [d.course] : []), ...d.history].flatMap((c: Any) => c.steps.map((s: Any) => s.id)));
   for (const [id, p] of Object.entries<Any>(d.phrases)) {
     if (!p || !str(p.en).trim()) { delete d.phrases[id]; continue; }
     p.id = id;

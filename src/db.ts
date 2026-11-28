@@ -5,8 +5,8 @@ import { emptyStore, migrate, repair, VERSION } from "./data";
 import type { Course, Level, Person, Phrase, Profile, Scene, Stats, Store, Usage } from "./types";
 
 /** Single-row values, stored by key in the `kv` table. */
-export interface KV { meta: { v: number }; profile: Profile; stats: Stats; level: Level; usage: Usage; course: Course | null }
-const SINGLES = ["profile", "stats", "level", "usage", "course"] as const;
+export interface KV { meta: { v: number }; profile: Profile; stats: Stats; level: Level; usage: Usage; course: Course | null; history: Course[] }
+const SINGLES = ["profile", "stats", "level", "usage", "course", "history"] as const;
 const LS = { data: "hitokoto-data", v1copy: "hitokoto-data-v1", moved: "hitokoto-data-moved-to-idb", beforeImport: "hitokoto-data-before-import" };
 
 class HitokotoDB extends Dexie {
@@ -21,7 +21,7 @@ class HitokotoDB extends Dexie {
 }
 export const db = new HitokotoDB();
 
-const defaults = (): Omit<KV, "meta"> => { const e = emptyStore(); return { profile: e.profile, stats: e.stats, level: e.level, usage: e.usage, course: e.course }; };
+const defaults = (): Omit<KV, "meta"> => { const e = emptyStore(); return { profile: e.profile, stats: e.stats, level: e.level, usage: e.usage, course: e.course, history: e.history }; };
 export async function kvGet<K extends keyof Omit<KV, "meta">>(k: K): Promise<KV[K]> {
   const r = await db.kv.get(k);
   return (r ? r.v : defaults()[k]) as KV[K];

@@ -21,7 +21,7 @@ test("first run: set the key, fill the profile, make the course", async ({ page,
   await page.fill("#pf-role", "CTO"); await page.fill("#pf-from", "東京");
   await page.getByRole("button", { name: "保存する" }).click();
   await page.getByRole("button", { name: "コースを作る" }).click();
-  await expect(page.getByText("あなたのコース　0 / 10")).toBeVisible();
+  await expect(page.getByText("あなたのコース 1　0 / 10")).toBeVisible();
   const d = await stored(page);
   expect(d.profile.fields).toEqual({ role: "CTO", from: "東京" });
   expect(d.course.steps).toHaveLength(10);
@@ -142,12 +142,12 @@ test("data from the old version is carried over, and a backup can be restored", 
   const errs = watchErrors(page); await fakeClaude(context);
   await seed(page, V1);
   await page.goto("/");
-  await expect(page.getByText("あなたのコース　1 / 2")).toBeVisible();
+  await expect(page.getByText("あなたのコース 1　1 / 2")).toBeVisible();
   await expect(page.locator("#st-done-lbl")).toHaveText("克服 / 2");
   await expect(page.locator("#retry-pip")).toHaveText("2");
   await expect(page.getByRole("button", { name: "Mia とまた話す" })).toHaveCount(1);     // duplicates merged
   let d = await stored(page);
-  expect(d.meta).toEqual({ v: 2 });
+  expect(d.meta).toEqual({ v: 3 });
   expect(d.phrases.map((p: any) => [p.id, p.src, p.stepId || p.sceneId || "-", p.err ? p.err.count : 0]).sort()).toEqual(
     [["b1", "course", "sA", 0], ["b2", "course", "sB", 1], ["b3", "scene", "c1", 0], ["m1", "mistake", "-", 2]]);
   expect(d.profile).toMatchObject({ fields: { from: "横浜", role: "CTO" }, facts: [{ text: "長野で登山をした", src: "talk" }] });

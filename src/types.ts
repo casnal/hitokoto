@@ -1,4 +1,4 @@
-// The shape of everything the app stores (data version 2). See data.ts for how older shapes are migrated.
+// The shape of everything the app stores (data version 3). See data.ts for how older shapes are migrated.
 
 export type PhraseSrc = "course" | "scene" | "mistake";
 export interface PhraseErr { said: string; reason: string; cat: string; count: number; at: number; first: number; context: string }
@@ -10,7 +10,8 @@ export interface Phrase {
 }
 export interface Partner { name: string; ja: string }
 export interface Step { id: string; title: string; goal: string; situation: string; passed: boolean; tries: number; partner?: Partner }
-export interface Course { made: number; steps: Step[] }
+/** A course: `n` counts them (1 = the first). Finished courses move to `history` with `doneAt` set. */
+export interface Course { n: number; made: number; steps: Step[]; doneAt?: number }
 export interface Scene {
   id: string; kind: "past" | "future"; text: string; want: string; title: string; goal: string; situation: string;
   ready: boolean; tries: number; passed: boolean; at: number; partner?: Partner;
@@ -24,5 +25,5 @@ export type Usage = Record<string, { in: number; out: number }>;
 
 export interface Store {
   v: number; profile: Profile; stats: Stats; level: Level; usage: Usage;
-  phrases: Record<string, Phrase>; course: Course | null; scenes: Record<string, Scene>; people: Record<string, Person>;
+  phrases: Record<string, Phrase>; course: Course | null; history: Course[]; scenes: Record<string, Scene>; people: Record<string, Person>;
 }

@@ -85,6 +85,28 @@ sentences: exactly 4 per step (40 in total), each tagged with its step number (0
 - ja: the natural Japanese meaning.
 - Keep any existing sentence the user lists when it still fits, with the same English wording.
 - Read the profile the way a person would talk about themselves, not as form answers to translate one by one. "I'm from ..." names the place they grew up in or call home, never a birthplace they left as a small child; a place they lived only briefly belongs in "I lived in ... when I was a child", if anywhere. When facts seem to conflict, the learner's own notes and the facts they added later win.`;
+/** Added to the planning instructions when the learner has finished a course and asks for the next one. */
+export const planNextRules = `
+This is a FOLLOW-ON course: the learner has finished the earlier course(s) described by the user. Build on them.
+- Do not repeat earlier steps. Move to situations that are one notch more demanding: longer exchanges, explaining a reason, handling a question they did not expect, the settings in their goal that have not been covered yet.
+- Step 1 (index 0) is a review conversation: a relaxed catch-up with someone they know that lets them reuse sentences from the earlier course. Write NO sentences for step 0; the app attaches the sentences the learner has not mastered yet.
+- For the other steps write exactly 4 sentences each, sized to the learner's current level as the user states it.
+- Where the user lists the learner's most frequent kinds of mistake, design at least two steps so that the learner has to produce exactly that kind of English (for example past tense for "時制", prepositions of place and time for "前置詞"), and write those steps' sentences to practise it.
+- Where the user lists real situations the learner registered, let later steps prepare for them without duplicating them.`;
+
+export interface PlanContext { n: number; level: number; before: string[]; mistakeCats: [string, number][]; scenes: string[]; carried: Phrase[] }
+export const planNextUser = (c: PlanContext) => `
+This will be course number ${c.n}.
+Learner's current level: ${c.level} of 5. Sentence length: at most ${7 + 2 * c.level} words in the first four steps, at most ${11 + 2 * c.level} afterwards.
+Steps already covered in earlier courses:
+${c.before.map((t) => "- " + t).join("\n") || "- (none)"}
+Most frequent kinds of mistake so far (kind: times):
+${c.mistakeCats.map(([k, n]) => `- ${k}: ${n}`).join("\n") || "- (none recorded)"}
+Real situations the learner registered:
+${c.scenes.map((t) => "- " + t).join("\n") || "- (none)"}
+Sentences not yet mastered, which the app will attach to step 0 (do not rewrite them):
+${c.carried.map((p) => "- " + p.en).join("\n") || "- (none)"}`;
+
 export const planUser = (profile: Profile, existing: Phrase[]) => `Profile:\n${profileLines(profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${existing.map((p) => "- " + p.en).join("\n") || "- (none)"}`;
 
 export const reviewSystem = `You are a kind English teacher reviewing a finished practice conversation for a Japanese adult who is an absolute beginner at speaking. Your review is saved to the learner's mistake notebook, so each entry must be something they can re-read and practice saying.

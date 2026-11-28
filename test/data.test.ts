@@ -50,6 +50,8 @@ test("v1: sentences become one collection that points at steps and scenes by id"
   assert.equal(d.phrases.b1.quizAt, 7);
   assert.equal("i" in d.course!.steps[0], false);
   assert.equal(d.course!.steps[0].passed, true);
+  assert.equal(d.course!.n, 1);
+  assert.deepEqual(d.history, []);
 });
 
 test("v1: mistakes carry their details in err, and a sentence tracked twice becomes one record", () => {
@@ -87,4 +89,17 @@ test("repair drops references to missing steps and scenes", () => {
   const r = repair(d);
   assert.equal(r.phrases.b1.stepId, undefined);
   assert.equal(r.phrases.b3.sceneId, undefined);
+});
+
+test("v2: the course gets a number and an empty history; a later course is numbered after its history", () => {
+  const v2 = { v: 2, course: { made: 1, steps: [{ id: "s1", title: "a", goal: "b", situation: "c", passed: true, tries: 1 }] }, phrases: { p: { id: "p", en: "Hi.", ja: "", src: "course", stepId: "s1" } } };
+  const d = migrate(v2);
+  assert.equal(d.v, 3);
+  assert.equal(d.course!.n, 1);
+  assert.deepEqual(d.history, []);
+  assert.equal(d.phrases.p.stepId, "s1");
+  const later = repair({ v: 3, course: { made: 2, steps: [{ id: "s9" }] }, history: [{ made: 1, steps: [{ id: "s1" }] }], phrases: { p: { id: "p", en: "Hi.", src: "course", stepId: "s1" } } });
+  assert.equal(later.history[0].n, 1);
+  assert.equal(later.course!.n, 2);
+  assert.equal(later.phrases.p.stepId, "s1");            // a sentence may still point at a step of a finished course
 });

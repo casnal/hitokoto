@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { MODELS, type ModelKey } from "../ai";
 import { LEVELS } from "../content";
 import { useData } from "../data-context";
-import { applyImport, exportBackup, importBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
+import { applyImport, deleteCourse, exportBackup, importBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
 import { levelOf, ownPhrases } from "../select";
 import { promptInstall, standalone } from "../pwa";
 import { micOK, synthOK } from "../speech";
@@ -71,12 +71,30 @@ export function SettingsView() {
       </div>
     </div>
 
-    {steps.length > 0 && <div className="card">
+    {d.course && <div className="card">
       <h3>コースと自分の文</h3>
-      <div className="kv"><span>コース</span><b>{steps.filter((x) => x.passed).length} / {steps.length}</b></div>
+      <div className="kv"><span>コース {d.course.n}</span><b>{steps.filter((x) => x.passed).length} / {steps.length}</b></div>
       <div className="kv"><span>自分の文（言える / 全部）</span><b>{own.filter((p) => p.mastered).length} / {own.length}</b></div>
-      <p className="tip">プロフィールを書き足したら作り直せます。ステップの達成はリセットされますが、練習した文の記録は残ります。</p>
-      <button className="btn small" style={{ alignSelf: "flex-start" }} disabled={!key.value || plan.busy} onClick={() => void makePlan()}>{plan.busy ? "作っています…（1分ほど）" : "プロフィールから作り直す"}</button>
+      {d.history.length > 0 && <div className="kv"><span>修了したコース</span><b>{d.history.length}</b></div>}
+      {!plan.confirm && <div className="row">
+        <button className="btn wide" disabled={!key.value || plan.busy} onClick={() => { plan.confirm = "redo"; emit(); }}>{plan.busy ? "作っています…（1分ほど）" : "作り直す"}</button>
+        <button className="btn wide" disabled={plan.busy} onClick={() => { plan.confirm = "delete"; emit(); }}>削除する</button>
+      </div>}
+      {plan.confirm && <div className="insight">
+        <b>{plan.confirm === "redo" ? "コース " + d.course.n + " を作り直します" : "コース " + d.course.n + " を削除します"}</b>
+        <ul className="plain">
+          <li>消えるもの：このコースのステップと達成の記録（{steps.filter((x) => x.passed).length} / {steps.length}）、まだ練習していない文</li>
+          <li>残るもの：{plan.confirm === "redo" ? "新しいコースにも出てくる文の進み具合、" : ""}練習済みの文（ステップなしの「自分の文」になります）、まちがいノート、登録した場面、プロフィール{d.history.length > 0 ? "、修了したコース" : ""}</li>
+          {plan.confirm === "redo" && <li>いまのプロフィールから同じ番号のコースを作ります。1分ほどかかり、ふり返り用のモデルを1回使います。</li>}
+          <li>元には戻せません。残したい場合は、先に下の「書き出す」でバックアップを取ってください。</li>
+        </ul>
+        <div className="row">
+          {plan.confirm === "redo"
+            ? <button className="btn primary wide" onClick={() => void makePlan("redo")}>作り直す</button>
+            : <button className="btn primary wide" onClick={() => void deleteCourse()}>削除する</button>}
+          <button className="btn wide" onClick={() => { plan.confirm = ""; emit(); }}>やめる</button>
+        </div>
+      </div>}
       {plan.err && <div className="err" role="alert">{plan.err}</div>}
     </div>}
 
