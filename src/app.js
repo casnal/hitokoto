@@ -1,4 +1,4 @@
-import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema } from "./ai.js";
+import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema, PlanSchema } from "./ai.js";
 
 /* ---------- fixed content ---------- */
 const CATEGORIES = [
@@ -97,7 +97,7 @@ const clip = (s, n) => String(s == null ? "" : s).slice(0, n);
 
 /* ---------- data kept on this device ---------- */
 const K = { store: "hitokoto-data", settings: "hitokoto-settings", key: "hitokoto-api-key", talk: "hitokoto-talk" };
-const store = Object.assign({ profile: {}, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {} }, lsGet(K.store) || {});
+const store = Object.assign({ profile: {}, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {}, bank: {}, course: null, people: {}, level: { n: 2, up: 0 } }, lsGet(K.store) || {});
 const settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus" }, lsGet(K.settings) || {});
 let apiKey = (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })();
 const save = () => lsSet(K.store, store);
@@ -114,6 +114,31 @@ function streak() {
   return n;
 }
 const allMistakes = () => Object.values(store.mistakes);
+// "bank" = the learner's own sentences (things they would really say about their life), practised like mistakes.
+const allBank = () => Object.values(store.bank);
+const openBank = () => allBank().filter((b) => !b.mastered);
+const itemById = (id) => store.mistakes[id] || store.bank[id];
+
+/* ---------- level: how hard the partner talks, adjusted after every conversation ---------- */
+const LEVELS = {
+  1: { name: "ごくやさしい", en: "reply_en is ONE very short sentence, at most 8 words, with the most basic words only. Ask only yes/no or either-or questions, so the learner can answer in one to three words." },
+  2: { name: "やさしい", en: "reply_en is 1 or 2 very short sentences, at most 14 words in total, using only very common words. End with one easy question that can be answered in a few words." },
+  3: { name: "ふつう", en: "reply_en is 1 or 2 short sentences, at most 20 words in total, in plain everyday words. End with a simple what/where/when/who question that needs a full-sentence answer." },
+  4: { name: "すこし長め", en: "reply_en is 2 or 3 sentences, at most 30 words in total, at a natural but clear pace. Ask follow-up questions that need a reason or a short explanation (why, how)." },
+  5: { name: "自然な会話", en: "reply_en is natural conversational English of 2 or 3 sentences, with open questions and the occasional common idiom, still clearly worded." },
+};
+const levelNow = () => { const n = Math.round((store.level && store.level.n) || 2); return Math.min(5, Math.max(1, n)); };
+function updateLevel(turns, mistakes, japanese, hints) {
+  const from = levelNow(); let n = from, up = (store.level && store.level.up) || 0;
+  if (turns >= 3) {
+    const hard = mistakes / turns >= 0.7 || japanese / turns >= 0.34 || hints / turns >= 0.6;
+    const easy = turns >= 4 && mistakes / turns <= 0.25 && japanese === 0 && hints / turns <= 0.2;
+    if (hard) { n = Math.max(1, n - 1); up = 0; }
+    else if (easy) { up += 1; if (up >= 2) { n = Math.min(5, n + 1); up = 0; } }
+  }
+  store.level = { n, up };
+  return { from, to: n, almost: n === from && up === 1 };
+}
 const openMistakes = () => allMistakes().filter((m) => !m.mastered);
 function renderStats() {
   const all = allMistakes();
@@ -157,7 +182,7 @@ function say(text, slow = false) {
   micStop();
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = "en-US"; u.rate = slow ? 0.7 : 0.95;
+  u.lang = "en-US"; u.rate = slow ? 0.7 : Math.min(1, 0.8 + 0.05 * levelNow());
   if (enVoice) u.voice = enVoice;
   speechSynthesis.speak(u);
 }
@@ -216,28 +241,43 @@ let editProfile = false;
 const savedTalk = () => { const t = lsGet(K.talk); return t && Array.isArray(t.items) && t.items.some((i) => i.who === "me") ? t : null; };
 function persistTalk() {
   if (!talk || talk.phase !== "chat") return;
-  lsSet(K.talk, { cat: talk.cat, system: talk.system, msgs: talk.msgs, items: talk.items, targets: talk.targets, scene: talk.scene, goal: talk.goal, done: talk.done });
+  lsSet(K.talk, { cat: talk.cat, kind: talk.kind, stepId: talk.stepId, personId: talk.personId, partner: talk.partner, hintCount: talk.hintCount,
+    system: talk.system, msgs: talk.msgs, items: talk.items, targets: talk.targets, scene: talk.scene, goal: talk.goal, done: talk.done });
 }
-function pickTargets() {
-  return openMistakes().sort((a, b) => (a.tryAt || 0) - (b.tryAt || 0) || (b.count || 1) - (a.count || 1)).slice(0, 3);
+const byOldestTry = (a, b) => (a.tryAt || 0) - (b.tryAt || 0) || (b.count || 1) - (a.count || 1);
+// What the partner should get the learner to say: past mistakes, plus the learner's own sentences.
+function pickTargets(step) {
+  if (step) {
+    const own = openBank().filter((b) => b.step === step.i).sort(byOldestTry).slice(0, 4);
+    return [...own, ...openMistakes().sort(byOldestTry).slice(0, 1)];
+  }
+  return [...openMistakes().sort(byOldestTry).slice(0, 3), ...openBank().filter((b) => b.seen).sort(byOldestTry).slice(0, 2)];
 }
-function rulesFor(cat, targets) {
+function rulesFor({ cat, step, person }, targets) {
   const about = profileLines(store.profile);
   const recent = (store.stats.scenes || []).slice(-4);
+  let scene;
+  if (step) scene = `Scene to play (fixed, part of the learner's course):
+${clip(step.situation, 500)}
+The learner's goal in this scene: ${clip(step.goal, 80)}. Use that as goal_ja. Give your character a first name.`;
+  else if (person) scene = `You are ${clip(person.name, 40)} (${clip(person.ja, 80)}). You and the learner have talked before. What you remember from your earlier meetings:
+${(person.memory || []).map((m) => "- " + clip(m, 160)).join("\n") || "- (little so far)"}
+Play your NEXT meeting with them: a new moment in the same relationship, some time later. Greet them as someone you know, and bring up one remembered thing naturally in your first lines. Keep your name and who you are exactly as given.`;
+  else scene = `Conversation type: ${cat.en}
+Invent ONE specific, realistic scene of this type that fits this learner, and play the other person in it. Give your character a first name.${recent.length ? "\nChoose a scene different from these recent ones: " + recent.map((s) => "「" + clip(s, 60) + "」").join(" ") : ""}`;
   return `You are role-playing a spoken English conversation with a Japanese adult learner, inside a practice app.
-Learner: an absolute beginner at SPEAKING (cannot build sentences yet), but understands some simple spoken English. They answer by voice through speech recognition, so their lines arrive without reliable spelling, capitalization or punctuation; guess kindly when a word looks misheard. Your reply_en is read aloud by a text-to-speech voice.
+Learner: a beginner at SPEAKING English who understands more than they can say. They answer by voice through speech recognition, so their lines arrive without reliable spelling, capitalization or punctuation; guess kindly when a word looks misheard. Your reply_en is read aloud by a text-to-speech voice.
 About the learner (true facts about their real life, some in Japanese):
 ${about.length ? about.join("\n") : "- (nothing given yet)"}
-How to use these facts: a beginner learns fastest by talking about their own life, so build the scene and your questions around one or two of these facts each time, in a way that makes the learner say them in English (their work, family, where they live, what they like). Pick different facts in different conversations. Never recite the profile back, and never ask about something the profile shows is not part of their life.
+How to use these facts: a beginner learns fastest by talking about their own life, so build your questions around one or two of these facts each time, in a way that makes the learner say them in English (their work, family, where they live, what they like). Pick different facts in different conversations. Never recite the profile back, and never ask about something the profile shows is not part of their life.
 
-Conversation type: ${cat.en}
-Invent ONE specific, realistic scene of this type that fits this learner, and play the other person in it.${recent.length ? "\nChoose a scene different from these recent ones: " + recent.map((s) => "「" + clip(s, 60) + "」").join(" ") : ""}
+${scene}
 ${targets.length ? `
-The learner had trouble with these expressions before. Do not mention, teach or say them yourself. Steer the conversation with your questions so that the learner naturally needs to say something like each one:
+The learner is practising these sentences (their own sentences, or ones they got wrong before). Do not say them, mention them or teach them. Steer the conversation with your questions so that the learner naturally needs to say something like each one:
 ${targets.map((m) => `- "${clip(m.correct, 120)}" (${clip(m.ja, 80)})`).join("\n")}
 ` : ""}
-How to talk:
-- reply_en is 1 or 2 very short sentences, at most 14 words in total, using only very common words. End with one easy question so the learner knows what to say next.
+How to talk (difficulty level ${levelNow()} of 5):
+- ${LEVELS[levelNow()].en}
 - Never correct, praise or comment on the learner's English during the conversation. Just understand what they mean and continue, like a kind real person. Their mistakes are reviewed afterwards, elsewhere.
 - If the learner speaks Japanese, understand it and continue in English as if they had said it in English.
 - If the learner says "Sorry?", "Could you say that again?", "Could you speak slowly, please?" or similar, say your previous line again in even simpler words.
@@ -246,22 +286,69 @@ How to talk:
 Fields of your reply:
 - scene_ja: two short Japanese sentences telling the learner where they are and who is talking to them. Same text every turn.
 - goal_ja: the learner's one small goal in this scene, in Japanese, at most 20 characters. Same text every turn.
+- partner_name: your character's first name. partner_ja: who you are to the learner, in Japanese, at most 20 characters (for example 「取引先のエンジニア」). Same text every turn.
 - reply_en: your spoken line. reply_ja: its natural Japanese translation.
 - hints: exactly 3 things the learner could say next in reply to reply_en: first 1-3 words, second a short simple sentence, third a slightly longer sentence. Each with a natural Japanese translation.
 - goal_done: true once the learner has achieved the goal. After about 8 learner turns, wind the scene down with a friendly goodbye.`;
 }
-function startTalk(cat) {
-  const targets = pickTargets(), now = Date.now();
+function startTalk(opts) {
+  const targets = pickTargets(opts.step), now = Date.now();
   targets.forEach((m) => { m.tryAt = now; });
   save(); lsDel(K.talk);
-  talk = { cat: cat.id, phase: "chat", system: rulesFor(cat, targets), msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id),
+  talk = { cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.person ? "person" : "free", stepId: opts.step ? opts.step.id : "", personId: opts.person ? opts.person.id : "",
+    partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : null, hintCount: 0,
+    phase: "chat", system: rulesFor(opts, targets), msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id),
     scene: "", goal: "", done: false, busy: false, err: "", draft: "", hintsOpen: false, review: null };
-  renderTalk(); ask();
+  renderTalk(); window.scrollTo({ top: 0 }); ask();
 }
 function resumeTalk(t) {
-  talk = { cat: t.cat, phase: "chat", system: t.system, msgs: t.msgs, items: t.items, targets: t.targets || [], scene: t.scene || "", goal: t.goal || "", done: !!t.done,
+  talk = { cat: t.cat, kind: t.kind || "free", stepId: t.stepId || "", personId: t.personId || "", partner: t.partner || null, hintCount: t.hintCount || 0,
+    phase: "chat", system: t.system, msgs: t.msgs, items: t.items, targets: t.targets || [], scene: t.scene || "", goal: t.goal || "", done: !!t.done,
     busy: false, err: "", draft: "", hintsOpen: false, review: null };
   renderTalk();
+}
+
+/* ---------- the personal plan: a course for this learner, and the sentences they will need ---------- */
+const planUi = { busy: false, err: "", sel: null, open: false };
+const courseSteps = () => (store.course && store.course.steps) || [];
+async function makePlan() {
+  if (planUi.busy) return;
+  planUi.busy = true; planUi.err = ""; renderTalk(); renderSettings();
+  const system = `You design a personal speaking course for one Japanese adult who is a beginner at speaking English (they understand more than they can say). Adults at this stage progress fastest by rehearsing true sentences about their own life and then using them in conversation, so everything you write must be specific to this person's profile, never generic textbook content.
+
+course: exactly 10 steps, ordered from easiest to hardest, each a role-play conversation.
+- Steps 1-3: introducing themselves, saying what they do in one sentence, and talking about home, family or what they like.
+- The middle steps: small talk and simple exchanges in the settings where this person really meets English speakers.
+- The last steps reach the situations named in their English goal and their work (for a manager or executive: describing their company and team, opening a meeting, asking a vendor or partner a question, casual talk at a conference or dinner).
+- title_ja: at most 14 characters. goal_ja: what the learner will be able to do, at most 20 characters.
+- situation_en: two or three sentences written to the role-play partner: who the partner is, where they are, and what the partner should get the learner to say.
+
+sentences: exactly 4 per step (40 in total), each tagged with its step number (0-based).
+- First-person sentences this learner would truly say in that step, built from the real facts in the profile (translate Japanese facts into English; write names of people and places in Latin letters). No placeholders and no invented facts: when the profile lacks a fact, write a sentence that is true for anyone in their position.
+- At most 9 words for steps 0-3, at most 13 words afterwards. Plain, natural spoken English.
+- ja: the natural Japanese meaning.
+- Keep any existing sentence the user lists when it still fits, with the same English wording.`;
+  const user = `Profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${allBank().map((b) => "- " + b.correct).join("\n") || "- (none)"}`;
+  try {
+    const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
+    const now = Date.now();
+    const steps = (data.course || []).slice(0, 12).map((c, i) => ({ id: "s" + now.toString(36) + i, i, title: clip(c.title_ja, 40), goal: clip(c.goal_ja, 60), situation: clip(c.situation_en, 500), passed: false, tries: 0 }));
+    if (!steps.length) throw { code: "bad_output" };
+    const old = new Map(allBank().map((b) => [norm(b.correct), b]));
+    const bank = {};
+    (data.sentences || []).slice(0, 60).forEach((x, i) => {
+      const en = clip(x.en, 200).trim(); if (!en || bank["k" + norm(en)]) return;
+      const prev = old.get(norm(en)), step = Math.min(steps.length - 1, Math.max(0, Math.round(Number(x.step) || 0)));
+      const b = prev ? { ...prev, step, ja: clip(x.ja, 200) } : { id: "b" + now.toString(36) + i, correct: en, ja: clip(x.ja, 200), step, seen: false, ok: 0, mastered: false, at: now };
+      bank["k" + norm(en)] = b; old.delete(norm(en));
+    });
+    store.bank = {};
+    Object.values(bank).forEach((b) => { store.bank[b.id] = b; });
+    old.forEach((b) => { if (b.seen || b.mastered) store.bank[b.id] = { ...b, step: -1 }; });   // keep what was already practised
+    store.course = { made: now, steps };
+    planUi.sel = null; save();
+  } catch (e) { planUi.err = "作れませんでした。" + errCopy(e); }
+  planUi.busy = false; renderAll();
 }
 async function ask() {
   if (!talk || talk.busy) return;
@@ -274,6 +361,7 @@ async function ask() {
     talk.msgs.push({ role: "assistant", content });
     if (!talk.scene && data.scene_ja) {
       talk.scene = clip(data.scene_ja, 200); talk.goal = clip(data.goal_ja, 60);
+      if (!talk.partner && data.partner_name) talk.partner = { name: clip(data.partner_name, 40), ja: clip(data.partner_ja, 60) };
       store.stats.scenes = [...(store.stats.scenes || []), talk.scene].slice(-5); save();
     }
     if (data.goal_done) talk.done = true;
@@ -316,7 +404,7 @@ async function finishTalk() {
   micStop(); talk.ctl && talk.ctl.abort();
   talk.phase = "reviewing"; talk.err = ""; renderTalk();
   const sent = talk;
-  const targets = talk.targets.map((id) => store.mistakes[id]).filter(Boolean);
+  const targets = talk.targets.map(itemById).filter(Boolean);
   const lines = talk.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
   const system = `You are a kind English teacher reviewing a finished practice conversation for a Japanese adult who is an absolute beginner at speaking. Your review is saved to the learner's mistake notebook, so each entry must be something they can re-read and practice saying.
 The learner spoke through speech recognition: ignore capitalization, punctuation and spelling completely, because they did not type them. If a word looks like a mishearing of what they clearly meant (a wrong word that sounds similar), report it with category "発音".
@@ -332,6 +420,8 @@ Also:
 - good_ja: 1 or 2 concrete things the learner did well, each one short Japanese sentence
 - summary_ja: one encouraging Japanese sentence about this conversation
 - new_facts_ja: up to 3 facts about the learner's real life that they revealed in this conversation and that are not already in their known profile, each as one short Japanese phrase (for example 「先週末に長野で登山をした」). Only real-life facts, not things invented to play the scene; when unsure, leave it empty.
+- recap_ja: one Japanese sentence saying what happened in this conversation, shown to the learner next time as "last time".
+- partner_memory_en: 2 to 4 short English notes of what the partner would remember about the learner from this conversation (things the learner said about themselves, anything that was agreed or left open), so that the same partner can pick the relationship up next time.
 - retries: one entry per past expression listed by the user, by its index. status "ok" if the learner said it (or an equally correct version) correctly this time, "again" if they tried and it was still wrong, "not_used" otherwise. Empty when none are listed.`;
   const known = profileLines(store.profile);
   const user = `Scene: ${clip(talk.scene, 200)}
@@ -342,7 +432,7 @@ ${known.length ? known.join("\n") : "- (empty)"}
 Transcript (P = partner, L = learner):
 ${lines}
 ${targets.length ? `
-Expressions the learner got wrong in the past, which the partner tried to bring up again:
+Sentences the learner is practising, which the partner tried to bring up:
 ${targets.map((m, i) => `[${i}] "${clip(m.correct, 120)}" (${clip(m.ja, 80)})`).join("\n")}` : ""}`;
   try {
     const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: ReviewSchema, effort: "medium", maxTokens: 16000 });
@@ -378,9 +468,24 @@ function applyReview(data, targets) {
   });
   (data.retries || []).forEach((r) => {
     const m = targets[Number(r.index)]; if (!m || touched.has(m.id)) return;
+    if (store.bank[m.id] && r.status !== "not_used") m.seen = true;
     if (r.status === "ok") { m.ok = (m.ok || 0) + 1; if (m.ok >= 2) m.mastered = true; out.retries.push({ id: m.id, ok: true }); }
     else if (r.status === "again") { m.ok = 0; m.count = (m.count || 1) + 1; m.at = now; out.retries.push({ id: m.id, ok: false }); }
   });
+  // the course step, if this was one
+  const step = courseSteps().find((x) => x.id === talk.stepId);
+  if (step) { step.tries = (step.tries || 0) + 1; if (talk.done) step.passed = true; out.step = { title: step.title, passed: step.passed }; planUi.sel = null; }
+  // remember the partner, so the relationship can continue
+  if (talk.partner && talk.partner.name) {
+    const id = talk.personId || "p" + now.toString(36), prev = store.people[id] || {};
+    store.people[id] = { id, name: talk.partner.name, ja: talk.partner.ja, memory: [...(prev.memory || []), ...(data.partner_memory_en || []).slice(0, 4).map((x) => clip(x, 160))].slice(-10),
+      last: clip(data.recap_ja, 160), meets: (prev.meets || 0) + 1, at: now };
+    Object.values(store.people).sort((x, y) => y.at - x.at).slice(12).forEach((x) => { delete store.people[x.id]; });
+    out.person = id;
+  }
+  // next conversation's difficulty
+  const turns = talk.items.filter((i) => i.who === "me").length, ms = data.mistakes || [];
+  out.level = updateLevel(turns, ms.length, ms.filter((x) => x.category === "言えなかった").length, talk.hintCount || 0);
   save();
   return out;
 }
@@ -440,6 +545,29 @@ function profileCard() {
     filled ? el("button", { class: "btn wide", onclick: () => { editProfile = false; renderTalk(); window.scrollTo({ top: 0 }); } }, "やめる") : null));
   return card;
 }
+function courseCard() {
+  const steps = courseSteps();
+  if (!steps.length) {
+    if (!profileFilled(store.profile)) return null;
+    return el("div", { class: "card" }, el("h2", null, "あなた専用のコースを作る"),
+      el("p", { class: "tip" }, "プロフィールをもとに、10ステップの会話コースと、あなたが実際に言う文（約40個）を作ります。1分ほどかかり、ふり返り用のモデルを1回使います。"),
+      el("button", { class: "btn primary", disabled: !apiKey || planUi.busy ? true : null, onclick: makePlan }, planUi.busy ? "作っています…（1分ほど）" : "コースを作る"),
+      planUi.err ? el("div", { class: "err", role: "alert" }, planUi.err) : null);
+  }
+  const passed = steps.filter((x) => x.passed).length;
+  const cur = steps.find((x) => x.id === planUi.sel) || steps.find((x) => !x.passed) || steps[steps.length - 1];
+  const own = allBank().filter((b) => b.step === cur.i);
+  const card = el("div", { class: "card" },
+    el("div", { class: "row", style: "justify-content:space-between" }, el("h3", null, "あなたのコース　" + passed + " / " + steps.length),
+      el("button", { class: "btn ghost small", onclick: () => { planUi.open = !planUi.open; renderTalk(); } }, planUi.open ? "とじる" : "すべてのステップ")),
+    planUi.open ? el("div", { class: "steps-list" }, steps.map((x) => el("button", { class: "step" + (x.id === cur.id ? " cur" : ""), onclick: () => { planUi.sel = x.id; planUi.open = false; renderTalk(); } },
+      el("span", { class: "step-n" + (x.passed ? " done" : "") }, x.passed ? "✓" : String(x.i + 1)), el("span", null, x.title)))) : null,
+    el("div", null, el("div", { class: "tip" }, "ステップ " + (cur.i + 1) + (cur.passed ? "（達成済み）" : "")), el("h2", null, cur.title), el("div", { class: "goal-line" }, "目標：" + cur.goal)));
+  if (own.length) card.append(el("h3", null, "このステップで使う、あなたの文（先に聞いて、まねしてみよう）"),
+    el("div", { class: "own-list" }, own.map((b) => el("div", { class: "own" }, el("div", { class: "correct", lang: "en" }, el("span", null, b.correct), spk(b.correct)), el("div", { class: "tip" }, b.ja)))));
+  card.append(el("button", { class: "btn primary", disabled: apiKey ? null : true, onclick: () => startTalk({ step: cur }) }, "このステップを話す"));
+  return card;
+}
 function renderStart(root) {
   if (!apiKey) root.append(el("div", { class: "card" },
     el("h2", null, "はじめに：APIキーを設定します"),
@@ -452,23 +580,33 @@ function renderStart(root) {
     el("div", { class: "row" },
       el("button", { class: "btn primary wide", disabled: apiKey ? null : true, onclick: () => resumeTalk(saved) }, "つづける"),
       el("button", { class: "btn wide", onclick: () => { lsDel(K.talk); renderTalk(); } }, "捨てる"))));
-  root.append(profileCard());
-  const sec = el("div", { class: "stack", style: "gap:10px" }, el("h2", null, "どんな場面で話しますか？"),
-    el("p", { class: "tip" }, "会話中は間違いを指摘しません。終わってから、まとめてふり返ります。"));
+  if (editProfile || !profileFilled(store.profile)) { root.append(profileCard()); if (editProfile) return; }
+  const cc = courseCard(); if (cc) root.append(cc);
+
+  const people = Object.values(store.people || {}).sort((a, b) => b.at - a.at);
+  if (people.length) root.append(el("div", { class: "stack", style: "gap:10px" }, el("h2", null, "続きから話す"),
+    el("p", { class: "tip" }, "前に話した相手は、あなたのことを覚えています。"),
+    people.slice(0, 5).map((x) => {
+      let armed = false;
+      const del = el("button", { class: "btn ghost small", onclick: () => { if (!armed) { armed = true; del.textContent = "本当に消す"; return; } delete store.people[x.id]; save(); renderTalk(); } }, "消す");
+      return el("div", { class: "card person" },
+        el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("div", null, el("b", null, x.name), el("span", { class: "tip" }, "　" + x.ja + "・" + x.meets + "回")), del),
+        x.last ? el("div", { class: "tip" }, "前回：" + x.last) : null,
+        el("button", { class: "btn", disabled: apiKey ? null : true, onclick: () => startTalk({ person: x }) }, x.name + " とまた話す"));
+    })));
+
+  const sec = el("div", { class: "stack", style: "gap:10px" }, el("h2", null, "自由に話す"),
+    el("p", { class: "tip" }, "会話中は間違いを指摘しません。終わってから、まとめてふり返ります。いまのレベル：" + levelNow() + "（" + LEVELS[levelNow()].name + "）"));
   const grid = el("div", { class: "cat-grid" });
-  CATEGORIES.forEach((c) => grid.append(el("button", { class: "cat", disabled: apiKey ? null : true, onclick: () => startTalk(c) },
+  CATEGORIES.forEach((c) => grid.append(el("button", { class: "cat", disabled: apiKey ? null : true, onclick: () => startTalk({ cat: c }) },
     el("b", null, c.name), el("small", null, c.desc))));
   sec.append(grid);
   root.append(sec);
-  const targets = pickTargets();
-  if (targets.length) root.append(el("div", { class: "card" },
-    el("h3", null, "次の会話で、もう一度出てくる表現"),
-    el("p", { class: "tip" }, "前に間違えた表現を使う場面を、AIがさりげなく作ります。"),
-    el("div", { class: "retry-list" }, targets.map((m) => el("div", { class: "retry-item" }, m.ja)))));
+  if (profileFilled(store.profile)) root.append(profileCard());
 }
 function renderChat(root) {
   root.append(el("div", { class: "scene" },
-    el("b", null, "場面"), el("div", null, talk.scene || "場面を考えています…"),
+    el("b", null, "場面" + (talk.partner && talk.partner.name ? "　相手：" + talk.partner.name + "（" + talk.partner.ja + "）" : "")), el("div", null, talk.scene || "場面を考えています…"),
     talk.goal ? el("div", null, el("b", null, talk.done ? "目標達成：" : "目標："), talk.goal) : null));
   root.append(el("div", { class: "settings" },
     el("label", null, el("input", { type: "checkbox", id: "opt-autoplay", checked: settings.autoplay ? true : null,
@@ -491,7 +629,7 @@ function renderChat(root) {
 
   const lastAi = talk.items[talk.items.length - 1];
   if (lastAi && lastAi.who === "ai" && !talk.busy && lastAi.hints.length) {
-    if (!talk.hintsOpen) root.append(el("button", { class: "btn small", style: "align-self:flex-start", onclick: () => { talk.hintsOpen = true; renderTalk(); } }, "返事が出てこない → ヒントを見る"));
+    if (!talk.hintsOpen) root.append(el("button", { class: "btn small", style: "align-self:flex-start", onclick: () => { talk.hintsOpen = true; talk.hintCount = (talk.hintCount || 0) + 1; persistTalk(); renderTalk(); } }, "返事が出てこない → ヒントを見る"));
     else root.append(el("div", { class: "hints" }, el("h3", null, "こう返せます（タップで聞いて、まねして言おう）"),
       lastAi.hints.map((h) => el("button", { class: "hint", onclick: () => say(h.en) }, el("span", { class: "en", lang: "en" }, h.en), el("small", null, h.ja)))));
   }
@@ -519,10 +657,17 @@ function renderReview(root) {
   const r = talk.review;
   root.append(el("div", { class: "stack", style: "gap:6px" }, el("h2", null, "ふり返り"), el("div", { class: "tip" }, talk.scene)));
   if (r.summary) root.append(el("p", null, r.summary));
+  const notesLine = [];
+  if (r.step) notesLine.push(r.step.passed ? "コースの「" + r.step.title + "」を達成しました。次のステップに進めます。" : "コースの「" + r.step.title + "」は、目標まであと少し。もう一度話してみましょう。");
+  if (r.level && r.level.to > r.level.from) notesLine.push("レベルが " + r.level.from + " → " + r.level.to + " に上がりました。次から相手の話が少し長くなります。");
+  else if (r.level && r.level.to < r.level.from) notesLine.push("次の会話は、相手がもう少しやさしく話します（レベル " + r.level.from + " → " + r.level.to + "）。");
+  else if (r.level && r.level.almost) notesLine.push("この調子でもう1回話せたら、レベルが上がります。");
+  if (r.person && store.people[r.person]) notesLine.push(store.people[r.person].name + " とは「続きから話す」でまた会えます。");
+  if (notesLine.length) root.append(el("div", { class: "insight" }, notesLine.map((t) => el("div", null, t))));
   if (r.good.length) root.append(el("div", { class: "good-list" }, el("h3", null, "よかったところ"), r.good.map((g) => el("div", null, g))));
-  if (r.retries.length) root.append(el("div", { class: "card" }, el("h3", null, "前に間違えた表現"),
-    r.retries.map((x) => { const m = store.mistakes[x.id]; if (!m) return null;
-      return el("div", { class: "me-line" }, el("span", null, x.ok ? (m.mastered ? "克服！" : "言えた") : "もう一度"), m.correct); })));
+  if (r.retries.length) root.append(el("div", { class: "card" }, el("h3", null, "練習中の文を、会話で使えたか"),
+    r.retries.map((x) => { const m = itemById(x.id); if (!m) return null;
+      return el("div", { class: "me-line" }, el("span", null, x.ok ? (m.mastered ? "身についた" : "言えた") : "もう一度"), m.correct); })));
   if (r.facts && r.facts.length) root.append(el("div", { class: "card" }, el("h3", null, "会話から分かったあなたのこと"),
     el("p", { class: "tip" }, "追加すると、次からの会話の話題になります。"),
     r.facts.map((f) => el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("span", { class: "me-line" }, f),
@@ -584,9 +729,12 @@ function renderNotes() {
 
 /* ---------- rendering: say-it-again quiz ---------- */
 let quiz = null; // {id, answer, result:{ok,note}|null, busy, gaveUp, err}
+let quizMode = "";   // "mistake" | "bank"
+const quizPool = () => (quizMode === "bank" ? openBank() : openMistakes());
 function nextQuiz(skipId) {
-  const q = openMistakes().filter((m) => m.id !== skipId).sort((a, b) => (a.quizAt || 0) - (b.quizAt || 0) || (b.count || 1) - (a.count || 1));
-  const m = q[0] || openMistakes()[0];
+  const order = (a, b) => (a.quizAt || 0) - (b.quizAt || 0) || (a.step == null ? 0 : (a.step < 0 ? 99 : a.step) - (b.step < 0 ? 99 : b.step)) || (b.count || 1) - (a.count || 1);
+  const q = quizPool().filter((m) => m.id !== skipId).sort(order);
+  const m = q[0] || quizPool()[0];
   quiz = m ? { id: m.id, answer: "", result: null, busy: false, gaveUp: false, err: "" } : null;
 }
 function settleQuiz(m, ok, note) {
@@ -598,7 +746,7 @@ function settleQuiz(m, ok, note) {
   if (!ok) say(m.correct);
 }
 async function checkQuiz() {
-  const m = quiz && store.mistakes[quiz.id]; if (!m || quiz.busy) return;
+  const m = quiz && itemById(quiz.id); if (!m || quiz.busy) return;
   micStop();
   const ans = clip(($("#quiz-input") ? $("#quiz-input").value : quiz.answer).trim(), 300);
   if (!ans) return;
@@ -608,7 +756,7 @@ async function checkQuiz() {
   const q = quiz;
   try {
     const { data } = await ai({ model: settings.chatModel, effort: "low", maxTokens: 2000, schema: QuizSchema,
-      system: `A Japanese beginner is re-trying an English sentence they got wrong before, inside a practice app. They speak through speech recognition, so ignore spelling, capitalization and punctuation.
+      system: `A Japanese beginner is practising saying an English sentence from memory, inside a practice app. They speak through speech recognition, so ignore spelling, capitalization and punctuation.
 Decide whether the learner's answer is correct English that conveys the meaning. Other correct wordings count as correct.
 note_ja: one short, kind sentence in Japanese (at most 40 characters): praise if ok, otherwise the one point to fix.`,
       messages: [{ role: "user", content: `Meaning (Japanese): ${clip(m.ja, 200)}\nModel answer: ${clip(m.correct, 200)}\nLearner's answer now: ${ans}` }] });
@@ -622,20 +770,33 @@ note_ja: one short, kind sentence in Japanese (at most 40 characters): praise if
 function renderRetry() {
   const root = $("#view-retry"); root.replaceChildren();
   root.append(el("h2", null, "言い直し"));
-  const open = openMistakes();
+  if (!quizMode) quizMode = openMistakes().length || !allBank().length ? "mistake" : "bank";
+  if (allBank().length) root.append(el("div", { class: "row" },
+    [["mistake", "まちがえた文 " + openMistakes().length], ["bank", "自分の文 " + openBank().length]].map(([k, label]) =>
+      el("button", { class: "btn small" + (quizMode === k ? " primary" : ""), "aria-pressed": quizMode === k ? "true" : "false", onclick: () => { micStop(); quizMode = k; quiz = null; renderRetry(); } }, label))));
+  const open = quizPool();
   if (!open.length && !(quiz && quiz.result)) {
-    root.append(el("div", { class: "notice" }, allMistakes().length
-      ? "いま言い直す表現はありません。ぜんぶ克服しました。会話をして、新しい表現に出会いましょう。"
+    root.append(el("div", { class: "notice" }, quizMode === "bank" ? "自分の文はぜんぶ言えるようになりました。プロフィールを増やしてコースを作り直すと、新しい文が加わります。"
+      : allMistakes().length ? "いま言い直す表現はありません。ぜんぶ克服しました。会話をして、新しい表現に出会いましょう。"
       : "ここでは、会話で間違えた文をもう一度英語で言い直します。まず会話をして、ふり返りをしてみてください。"));
     return;
   }
-  if (!quiz || !store.mistakes[quiz.id] || (store.mistakes[quiz.id].mastered && !quiz.result)) nextQuiz();
-  const m = store.mistakes[quiz.id];
-  root.append(el("p", { class: "tip" }, "のこり " + open.length + "件。2回つづけて言えたら「克服」です。"));
+  if (!quiz || !itemById(quiz.id) || (itemById(quiz.id).mastered && !quiz.result)) nextQuiz();
+  const m = itemById(quiz.id), isBank = !!store.bank[m.id];
+  root.append(el("p", { class: "tip" }, "のこり " + open.length + "件。2回つづけて言えたら「" + (isBank ? "言える" : "克服") + "」です。"));
+  const step = isBank && courseSteps()[m.step];
   const card = el("div", { class: "card" },
-    el("div", { class: "entry-top" }, el("span", { class: "tag" }, m.cat), el("span", null, m.ok && !m.mastered ? "あと1回で克服" : "")),
-    el("h3", null, "これを英語で言うと？"),
-    el("div", { style: "font-size:1.3rem;font-weight:700;line-height:1.45" }, m.ja));
+    el("div", { class: "entry-top" }, el("span", { class: "tag" }, isBank ? (step ? "ステップ" + (m.step + 1) + " " + step.title : "自分の文") : m.cat), el("span", null, m.ok && !m.mastered ? "あと1回" : "")));
+  if (isBank && !m.seen) {
+    // first meeting with one's own sentence: listen and copy before being asked to recall it
+    card.append(el("h3", null, "まず聞いて、まねして言ってみよう"),
+      el("div", { style: "font-size:1.1rem;font-weight:700" }, m.ja),
+      el("div", { class: "correct", lang: "en", style: "font-size:1.35rem" }, el("span", null, m.correct)),
+      synthOK ? el("div", { class: "row" }, el("button", { class: "btn", onclick: () => say(m.correct) }, icon("speaker"), "聞く"), el("button", { class: "btn", onclick: () => say(m.correct, true) }, icon("slow"), "ゆっくり")) : null,
+      el("button", { class: "btn primary", onclick: () => { m.seen = true; m.quizAt = Date.now(); markDay(); save(); nextQuiz(m.id); renderRetry(); renderStats(); } }, "3回まねして言えた → 次へ"));
+    root.append(card); return;
+  }
+  card.append(el("h3", null, "これを英語で言うと？"), el("div", { style: "font-size:1.3rem;font-weight:700;line-height:1.45" }, m.ja));
   if (!quiz.result) {
     const ta = el("textarea", { id: "quiz-input", rows: "2", lang: "en", placeholder: SR ? "話した言葉がここに出ます" : "キーボードのマイクで英語を話そう",
       oninput: (e) => { quiz.answer = e.target.value; } });
@@ -650,11 +811,11 @@ function renderRetry() {
   } else {
     if (!quiz.gaveUp) card.append(el("div", { class: "said" }, quiz.answer));
     card.append(el("div", { class: quiz.result.ok ? "good-list" : "insight" },
-      el("b", null, quiz.result.ok ? (m.mastered ? "克服しました！" : "言えました！") : "おしい"), el("div", null, quiz.result.note)));
+      el("b", null, quiz.result.ok ? (m.mastered ? (isBank ? "もう自分の言葉です！" : "克服しました！") : "言えました！") : "おしい"), el("div", null, quiz.result.note)));
     card.append(el("h3", null, "お手本"), el("div", { class: "correct", lang: "en" }, el("span", null, m.correct), spk(m.correct)));
     if (m.reason) card.append(el("div", { class: "reason" }, m.reason));
     card.append(el("div", { class: "row" },
-      el("button", { class: "btn primary wide", onclick: () => { nextQuiz(m.id); renderRetry(); } }, openMistakes().length ? "次へ" : "おわり")));
+      el("button", { class: "btn primary wide", onclick: () => { nextQuiz(m.id); renderRetry(); } }, quizPool().length ? "次へ" : "おわり")));
   }
   root.append(card);
 }
@@ -688,6 +849,10 @@ async function importBackup(file) {
     if (!d || typeof d.mistakes !== "object") throw new Error("format");
     for (const [id, m] of Object.entries(d.mistakes)) if (m && m.correct && (!store.mistakes[id] || (m.at || 0) > (store.mistakes[id].at || 0))) store.mistakes[id] = m;
     if (d.profile && !profileFilled(store.profile)) store.profile = d.profile;
+    for (const [id, b] of Object.entries(d.bank || {})) if (b && b.correct && !store.bank[id]) store.bank[id] = b;
+    for (const [id, x] of Object.entries(d.people || {})) if (x && x.name && !store.people[id]) store.people[id] = x;
+    if (d.course && !courseSteps().length) store.course = d.course;
+    if (d.level && !(store.stats.convs > 0)) store.level = d.level;
     if (d.stats) {
       store.stats.days = [...new Set([...(d.stats.days || []), ...store.stats.days])].sort().slice(-365);
       store.stats.convs = Math.max(store.stats.convs || 0, d.stats.convs || 0);
@@ -730,6 +895,20 @@ function renderSettings() {
     sel("model-chat", "会話と言い直しの判定", settings.chatModel, (v) => { settings.chatModel = v; saveSettings(); }),
     sel("model-review", "ふり返り（間違いの指摘）", settings.reviewModel, (v) => { settings.reviewModel = v; saveSettings(); }),
     el("p", { class: "tip" }, "会話は返事の速さ、ふり返りは指摘のていねいさを優先した組み合わせが初期設定です。")));
+
+  const lv = levelNow();
+  const setLevel = (n) => { store.level = { n: Math.min(5, Math.max(1, n)), up: 0 }; save(); renderSettings(); renderTalk(); };
+  root.append(el("div", { class: "card" }, el("h3", null, "会話のレベル"),
+    el("div", { class: "kv" }, el("span", null, "いま"), el("b", null, lv + " / 5　" + LEVELS[lv].name)),
+    el("p", { class: "tip" }, "会話のたびに、間違いの数・日本語になった回数・ヒントを見た回数から自動で上下します。合わないときはここで変えられます。"),
+    el("div", { class: "row" }, el("button", { class: "btn wide", disabled: lv <= 1 ? true : null, onclick: () => setLevel(lv - 1) }, "やさしくする"),
+      el("button", { class: "btn wide", disabled: lv >= 5 ? true : null, onclick: () => setLevel(lv + 1) }, "むずかしくする"))));
+  if (courseSteps().length) root.append(el("div", { class: "card" }, el("h3", null, "コースと自分の文"),
+    el("div", { class: "kv" }, el("span", null, "コース"), el("b", null, courseSteps().filter((x) => x.passed).length + " / " + courseSteps().length)),
+    el("div", { class: "kv" }, el("span", null, "自分の文（言える / 全部）"), el("b", null, allBank().filter((b) => b.mastered).length + " / " + allBank().length)),
+    el("p", { class: "tip" }, "プロフィールを書き足したら作り直せます。ステップの達成はリセットされますが、練習した文の記録は残ります。"),
+    el("button", { class: "btn small", style: "align-self:flex-start", disabled: !apiKey || planUi.busy ? true : null, onclick: makePlan }, planUi.busy ? "作っています…（1分ほど）" : "プロフィールから作り直す"),
+    planUi.err ? el("div", { class: "err", role: "alert" }, planUi.err) : null));
 
   const u = store.usage || {};
   root.append(el("div", { class: "card" }, el("h3", null, "このスマホでの利用量（目安）"),
@@ -790,7 +969,7 @@ window.addEventListener("online", () => { banner.offline = false; renderBanner()
 window.addEventListener("offline", () => { banner.offline = true; renderBanner(); });
 renderBanner();
 
-const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer);
+const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer) || planUi.busy;
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {

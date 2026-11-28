@@ -19,6 +19,8 @@ const Hint = z.object({ en: z.string(), ja: z.string() });
 export const ChatSchema = z.object({
   scene_ja: z.string(),
   goal_ja: z.string(),
+  partner_name: z.string(),
+  partner_ja: z.string(),
   reply_en: z.string(),
   reply_ja: z.string(),
   hints: z.array(Hint),
@@ -35,7 +37,13 @@ export const ReviewSchema = z.object({
     category: z.enum(CATS),
   })),
   new_facts_ja: z.array(z.string()),
+  recap_ja: z.string(),
+  partner_memory_en: z.array(z.string()),
   retries: z.array(z.object({ index: z.number(), status: z.enum(["ok", "again", "not_used"]) })),
+});
+export const PlanSchema = z.object({
+  course: z.array(z.object({ title_ja: z.string(), goal_ja: z.string(), situation_en: z.string() })),
+  sentences: z.array(z.object({ en: z.string(), ja: z.string(), step: z.number() })),
 });
 export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
 export const PingSchema = z.object({ ok: z.boolean() });
