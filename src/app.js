@@ -1,4 +1,4 @@
-import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema, PlanSchema } from "./ai.js";
+import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema, PlanSchema, ScenePrepSchema } from "./ai.js";
 
 /* ---------- fixed content ---------- */
 const CATEGORIES = [
@@ -97,7 +97,7 @@ const clip = (s, n) => String(s == null ? "" : s).slice(0, n);
 
 /* ---------- data kept on this device ---------- */
 const K = { store: "hitokoto-data", settings: "hitokoto-settings", key: "hitokoto-api-key", talk: "hitokoto-talk" };
-const store = Object.assign({ profile: {}, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {}, bank: {}, course: null, people: {}, level: { n: 2, up: 0 } }, lsGet(K.store) || {});
+const store = Object.assign({ profile: {}, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {}, bank: {}, course: null, people: {}, scenes: {}, level: { n: 2, up: 0 } }, lsGet(K.store) || {});
 const settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus" }, lsGet(K.settings) || {});
 let apiKey = (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })();
 const save = () => lsSet(K.store, store);
@@ -241,25 +241,26 @@ let editProfile = false;
 const savedTalk = () => { const t = lsGet(K.talk); return t && Array.isArray(t.items) && t.items.some((i) => i.who === "me") ? t : null; };
 function persistTalk() {
   if (!talk || talk.phase !== "chat") return;
-  lsSet(K.talk, { cat: talk.cat, kind: talk.kind, stepId: talk.stepId, personId: talk.personId, partner: talk.partner, hintCount: talk.hintCount,
+  lsSet(K.talk, { cat: talk.cat, kind: talk.kind, stepId: talk.stepId, sceneId: talk.sceneId, personId: talk.personId, partner: talk.partner, hintCount: talk.hintCount,
     system: talk.system, msgs: talk.msgs, items: talk.items, targets: talk.targets, scene: talk.scene, goal: talk.goal, done: talk.done });
 }
 const byOldestTry = (a, b) => (a.tryAt || 0) - (b.tryAt || 0) || (b.count || 1) - (a.count || 1);
 // What the partner should get the learner to say: past mistakes, plus the learner's own sentences.
-function pickTargets(step) {
-  if (step) {
-    const own = openBank().filter((b) => b.step === step.i).sort(byOldestTry).slice(0, 4);
+function pickTargets({ step, scene }) {
+  if (step || scene) {
+    const own = openBank().filter((b) => (scene ? b.scene === scene.id : b.step === step.i && !b.scene)).sort(byOldestTry).slice(0, 4);
     return [...own, ...openMistakes().sort(byOldestTry).slice(0, 1)];
   }
   return [...openMistakes().sort(byOldestTry).slice(0, 3), ...openBank().filter((b) => b.seen).sort(byOldestTry).slice(0, 2)];
 }
-function rulesFor({ cat, step, person }, targets) {
+function rulesFor({ cat, step, person, scene: mine }, targets) {
   const about = profileLines(store.profile);
   const recent = (store.stats.scenes || []).slice(-4);
   let scene;
-  if (step) scene = `Scene to play (fixed, part of the learner's course):
-${clip(step.situation, 500)}
-The learner's goal in this scene: ${clip(step.goal, 80)}. Use that as goal_ja. Give your character a first name.`;
+  const fixed = step || mine;
+  if (fixed) scene = `Scene to play (fixed${mine ? ", a real situation from the learner's own life that they asked to rehearse" : ", part of the learner's course"}):
+${clip(fixed.situation, 600)}${mine && mine.kind === "past" ? "\nThe learner struggled in this situation in real life. Play it realistically but patiently, so that this time they can get through it." : ""}
+The learner's goal in this scene: ${clip(fixed.goal, 80)}. Use that as goal_ja. Give your character a first name.`;
   else if (person) scene = `You are ${clip(person.name, 40)} (${clip(person.ja, 80)}). You and the learner have talked before. What you remember from your earlier meetings:
 ${(person.memory || []).map((m) => "- " + clip(m, 160)).join("\n") || "- (little so far)"}
 Play your NEXT meeting with them: a new moment in the same relationship, some time later. Greet them as someone you know, and bring up one remembered thing naturally in your first lines. Keep your name and who you are exactly as given.`;
@@ -292,20 +293,95 @@ Fields of your reply:
 - goal_done: true once the learner has achieved the goal. After about 8 learner turns, wind the scene down with a friendly goodbye.`;
 }
 function startTalk(opts) {
-  const targets = pickTargets(opts.step), now = Date.now();
+  const targets = pickTargets(opts), now = Date.now();
   targets.forEach((m) => { m.tryAt = now; });
   save(); lsDel(K.talk);
-  talk = { cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.person ? "person" : "free", stepId: opts.step ? opts.step.id : "", personId: opts.person ? opts.person.id : "",
+  talk = { cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free", stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
     partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : null, hintCount: 0,
     phase: "chat", system: rulesFor(opts, targets), msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id),
     scene: "", goal: "", done: false, busy: false, err: "", draft: "", hintsOpen: false, review: null };
   renderTalk(); window.scrollTo({ top: 0 }); ask();
 }
 function resumeTalk(t) {
-  talk = { cat: t.cat, kind: t.kind || "free", stepId: t.stepId || "", personId: t.personId || "", partner: t.partner || null, hintCount: t.hintCount || 0,
+  talk = { cat: t.cat, kind: t.kind || "free", stepId: t.stepId || "", sceneId: t.sceneId || "", personId: t.personId || "", partner: t.partner || null, hintCount: t.hintCount || 0,
     phase: "chat", system: t.system, msgs: t.msgs, items: t.items, targets: t.targets || [], scene: t.scene || "", goal: t.goal || "", done: !!t.done,
     busy: false, err: "", draft: "", hintsOpen: false, review: null };
   renderTalk();
+}
+
+/* ---------- my own scenes: situations the learner registers (where they got stuck, or expect to need English) ---------- */
+const sceneUi = { adding: false, busyId: "", err: "", open: "" };
+const myScenes = () => Object.values(store.scenes || {}).sort((a, b) => b.at - a.at);
+async function prepareScene(sc) {
+  if (sceneUi.busyId) return;
+  sceneUi.busyId = sc.id; sceneUi.err = ""; renderTalk();
+  const system = `A Japanese adult who is a beginner at speaking English (they understand more than they can say) describes, in Japanese, a real situation where they ${sc.kind === "past" ? "struggled to speak English" : "expect to need English"}. Turn it into a role-play they can rehearse in a practice app.
+- title_ja: a short name for the situation, at most 14 characters.
+- goal_ja: the one thing the learner should manage to do in it, at most 20 characters.
+- situation_en: three or four sentences written to the role-play partner: who the partner is, where they are, how the exchange begins, and what the partner should get the learner to say. Keep every concrete detail the learner gave.
+- sentences: 4 to 6 first-person sentences the learner would need to say in exactly this situation, in plain natural spoken English, at most 12 words each, with their natural Japanese meaning. If the learner wrote what they wanted to say, those come first. Use the facts in their profile where they fit, and invent no facts about them.`;
+  const user = `Situation (${sc.kind === "past" ? "it happened, and I could not say what I wanted" : "I expect it to happen"}):\n${clip(sc.text, 800)}\n\nWhat I want to be able to say:\n${clip(sc.want, 600) || "(not given)"}\n\nMy profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}`;
+  try {
+    const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: ScenePrepSchema, effort: "medium", maxTokens: 8000 });
+    const now = Date.now();
+    Object.assign(sc, { title: clip(data.title_ja, 40) || sc.title, goal: clip(data.goal_ja, 60), situation: clip(data.situation_en, 600), ready: true });
+    allBank().filter((b) => b.scene === sc.id && !b.seen).forEach((b) => { delete store.bank[b.id]; });
+    const have = new Set(allBank().map((b) => norm(b.correct)));
+    (data.sentences || []).slice(0, 6).forEach((x, i) => {
+      const en = clip(x.en, 200).trim(); if (!en || have.has(norm(en))) return;
+      have.add(norm(en));
+      store.bank["b" + now.toString(36) + "s" + i] = { id: "b" + now.toString(36) + "s" + i, correct: en, ja: clip(x.ja, 200), step: -1, scene: sc.id, seen: false, ok: 0, mastered: false, at: now };
+    });
+    sceneUi.open = sc.id; save();
+  } catch (e) { sceneUi.err = "場面を準備できませんでした。" + errCopy(e); }
+  sceneUi.busyId = ""; renderAll();
+}
+function addScene() {
+  const text = clip($("#sc-text").value.trim(), 800), want = clip($("#sc-want").value.trim(), 600), kind = $("#sc-kind").value;
+  if (!text) { sceneUi.err = "どんな場面かを書いてください。"; return renderTalk(); }
+  const id = "c" + Date.now().toString(36);
+  const sc = { id, kind, text, want, title: clip(text, 14), goal: "", situation: "", ready: false, tries: 0, passed: false, at: Date.now() };
+  store.scenes[id] = sc; save();
+  sceneUi.adding = false; sceneUi.err = "";
+  if (apiKey) prepareScene(sc); else renderTalk();
+}
+function scenesSection() {
+  const list = myScenes();
+  const sec = el("div", { class: "stack", style: "gap:10px" }, el("h2", null, "自分の場面"),
+    el("p", { class: "tip" }, "過去に困った場面や、これから必要になる場面を登録すると、その場面の練習と、そこで言う文を用意します。いくつでも登録できます。"));
+  list.forEach((sc) => {
+    const own = allBank().filter((b) => b.scene === sc.id), open = sceneUi.open === sc.id, busy = sceneUi.busyId === sc.id;
+    let armed = false;
+    const del = el("button", { class: "btn ghost small", onclick: () => {
+      if (!armed) { armed = true; del.textContent = "本当に消す"; return; }
+      allBank().filter((b) => b.scene === sc.id && !b.mastered).forEach((b) => { delete store.bank[b.id]; });
+      delete store.scenes[sc.id]; save(); renderAll();
+    } }, "消す");
+    const card = el("div", { class: "card person" },
+      el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" },
+        el("div", null, el("b", null, sc.title), el("span", { class: "tip" }, "　" + (sc.kind === "past" ? "困った場面" : "これからの場面") + (sc.tries ? "・" + sc.tries + "回" : "") + (sc.passed ? "・達成" : ""))), del),
+      sc.goal ? el("div", null, el("span", { class: "goal-line", style: "margin-top:0" }, "目標：" + sc.goal)) : null,
+      el("div", { class: "tip" }, clip(sc.text, open ? 800 : 60) + (!open && sc.text.length > 60 ? "…" : "")));
+    if (open && own.length) card.append(el("h3", null, "この場面で言う文（先に聞いて、まねしてみよう）"),
+      el("div", { class: "own-list" }, own.map((b) => el("div", { class: "own" }, el("div", { class: "correct", lang: "en" }, el("span", null, b.correct), spk(b.correct)), el("div", { class: "tip" }, b.ja)))));
+    card.append(el("div", { class: "row" },
+      sc.ready ? el("button", { class: "btn primary wide", disabled: apiKey ? null : true, onclick: () => startTalk({ scene: sc }) }, "この場面を話す")
+        : el("button", { class: "btn primary wide", disabled: !apiKey || sceneUi.busyId ? true : null, onclick: () => prepareScene(sc) }, busy ? "準備しています…（30秒ほど）" : "場面を準備する"),
+      sc.ready ? el("button", { class: "btn wide", onclick: () => { sceneUi.open = open ? "" : sc.id; renderTalk(); } }, open ? "とじる" : "言う文を見る（" + own.length + "）") : null));
+    sec.append(card);
+  });
+  if (sceneUi.adding) sec.append(el("div", { class: "card" },
+    el("div", { class: "field" }, el("label", { for: "sc-kind" }, "どちらの場面？"),
+      el("select", { id: "sc-kind" }, el("option", { value: "future" }, "これから必要になる場面"), el("option", { value: "past" }, "過去に困った場面"))),
+    el("div", { class: "field" }, el("label", { for: "sc-text" }, "どんな場面？（相手・場所・何をするか。日本語でOK）"),
+      el("textarea", { id: "sc-text", rows: "4", maxlength: "800", placeholder: "例：来月のカンファレンスの懇親会で、初対面の海外エンジニアと立ち話をする。自社のプロダクトを聞かれて答えられなかった。" })),
+    el("div", { class: "field" }, el("label", { for: "sc-want" }, "言いたいこと・言えなかったこと（任意）"),
+      el("textarea", { id: "sc-want", rows: "3", maxlength: "600", placeholder: "例：うちは物流会社向けのSaaSを作っている、と言いたい。相手の会社のことも聞き返したい。" })),
+    el("div", { class: "row" }, el("button", { class: "btn primary wide", onclick: addScene }, "登録して準備する"),
+      el("button", { class: "btn wide", onclick: () => { sceneUi.adding = false; sceneUi.err = ""; renderTalk(); } }, "やめる"))));
+  else sec.append(el("button", { class: "btn", onclick: () => { sceneUi.adding = true; renderTalk(); } }, "＋ 場面を登録する"));
+  if (sceneUi.err) sec.append(el("div", { class: "err", role: "alert" }, sceneUi.err));
+  return sec;
 }
 
 /* ---------- the personal plan: a course for this learner, and the sentences they will need ---------- */
@@ -328,13 +404,14 @@ sentences: exactly 4 per step (40 in total), each tagged with its step number (0
 - At most 9 words for steps 0-3, at most 13 words afterwards. Plain, natural spoken English.
 - ja: the natural Japanese meaning.
 - Keep any existing sentence the user lists when it still fits, with the same English wording.`;
-  const user = `Profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${allBank().map((b) => "- " + b.correct).join("\n") || "- (none)"}`;
+  const user = `Profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${allBank().filter((b) => !b.scene).map((b) => "- " + b.correct).join("\n") || "- (none)"}`;
   try {
     const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
     const now = Date.now();
     const steps = (data.course || []).slice(0, 12).map((c, i) => ({ id: "s" + now.toString(36) + i, i, title: clip(c.title_ja, 40), goal: clip(c.goal_ja, 60), situation: clip(c.situation_en, 500), passed: false, tries: 0 }));
     if (!steps.length) throw { code: "bad_output" };
-    const old = new Map(allBank().map((b) => [norm(b.correct), b]));
+    const sceneItems = allBank().filter((b) => b.scene);
+    const old = new Map(allBank().filter((b) => !b.scene).map((b) => [norm(b.correct), b]));
     const bank = {};
     (data.sentences || []).slice(0, 60).forEach((x, i) => {
       const en = clip(x.en, 200).trim(); if (!en || bank["k" + norm(en)]) return;
@@ -344,6 +421,7 @@ sentences: exactly 4 per step (40 in total), each tagged with its step number (0
     });
     store.bank = {};
     Object.values(bank).forEach((b) => { store.bank[b.id] = b; });
+    sceneItems.forEach((b) => { store.bank[b.id] = b; });
     old.forEach((b) => { if (b.seen || b.mastered) store.bank[b.id] = { ...b, step: -1 }; });   // keep what was already practised
     store.course = { made: now, steps };
     planUi.sel = null; save();
@@ -475,6 +553,8 @@ function applyReview(data, targets) {
   // the course step, if this was one
   const step = courseSteps().find((x) => x.id === talk.stepId);
   if (step) { step.tries = (step.tries || 0) + 1; if (talk.done) step.passed = true; out.step = { title: step.title, passed: step.passed }; planUi.sel = null; }
+  const mine = store.scenes[talk.sceneId];
+  if (mine) { mine.tries = (mine.tries || 0) + 1; if (talk.done) mine.passed = true; out.scene = { title: mine.title, passed: talk.done }; }
   // remember the partner, so the relationship can continue
   if (talk.partner && talk.partner.name) {
     const id = talk.personId || "p" + now.toString(36), prev = store.people[id] || {};
@@ -582,6 +662,7 @@ function renderStart(root) {
       el("button", { class: "btn wide", onclick: () => { lsDel(K.talk); renderTalk(); } }, "捨てる"))));
   if (editProfile || !profileFilled(store.profile)) { root.append(profileCard()); if (editProfile) return; }
   const cc = courseCard(); if (cc) root.append(cc);
+  root.append(scenesSection());
 
   const people = Object.values(store.people || {}).sort((a, b) => b.at - a.at);
   if (people.length) root.append(el("div", { class: "stack", style: "gap:10px" }, el("h2", null, "続きから話す"),
@@ -659,6 +740,7 @@ function renderReview(root) {
   if (r.summary) root.append(el("p", null, r.summary));
   const notesLine = [];
   if (r.step) notesLine.push(r.step.passed ? "コースの「" + r.step.title + "」を達成しました。次のステップに進めます。" : "コースの「" + r.step.title + "」は、目標まであと少し。もう一度話してみましょう。");
+  if (r.scene) notesLine.push(r.scene.passed ? "「" + r.scene.title + "」の目標を達成しました。何度でも話せます。" : "「" + r.scene.title + "」は、目標まであと少し。もう一度話してみましょう。");
   if (r.level && r.level.to > r.level.from) notesLine.push("レベルが " + r.level.from + " → " + r.level.to + " に上がりました。次から相手の話が少し長くなります。");
   else if (r.level && r.level.to < r.level.from) notesLine.push("次の会話は、相手がもう少しやさしく話します（レベル " + r.level.from + " → " + r.level.to + "）。");
   else if (r.level && r.level.almost) notesLine.push("この調子でもう1回話せたら、レベルが上がります。");
@@ -786,7 +868,7 @@ function renderRetry() {
   root.append(el("p", { class: "tip" }, "のこり " + open.length + "件。2回つづけて言えたら「" + (isBank ? "言える" : "克服") + "」です。"));
   const step = isBank && courseSteps()[m.step];
   const card = el("div", { class: "card" },
-    el("div", { class: "entry-top" }, el("span", { class: "tag" }, isBank ? (step ? "ステップ" + (m.step + 1) + " " + step.title : "自分の文") : m.cat), el("span", null, m.ok && !m.mastered ? "あと1回" : "")));
+    el("div", { class: "entry-top" }, el("span", { class: "tag" }, isBank ? (store.scenes[m.scene] ? "場面：" + store.scenes[m.scene].title : step ? "ステップ" + (m.step + 1) + " " + step.title : "自分の文") : m.cat), el("span", null, m.ok && !m.mastered ? "あと1回" : "")));
   if (isBank && !m.seen) {
     // first meeting with one's own sentence: listen and copy before being asked to recall it
     card.append(el("h3", null, "まず聞いて、まねして言ってみよう"),
@@ -850,6 +932,7 @@ async function importBackup(file) {
     for (const [id, m] of Object.entries(d.mistakes)) if (m && m.correct && (!store.mistakes[id] || (m.at || 0) > (store.mistakes[id].at || 0))) store.mistakes[id] = m;
     if (d.profile && !profileFilled(store.profile)) store.profile = d.profile;
     for (const [id, b] of Object.entries(d.bank || {})) if (b && b.correct && !store.bank[id]) store.bank[id] = b;
+    for (const [id, x] of Object.entries(d.scenes || {})) if (x && x.text && !store.scenes[id]) store.scenes[id] = x;
     for (const [id, x] of Object.entries(d.people || {})) if (x && x.name && !store.people[id]) store.people[id] = x;
     if (d.course && !courseSteps().length) store.course = d.course;
     if (d.level && !(store.stats.convs > 0)) store.level = d.level;
@@ -969,7 +1052,7 @@ window.addEventListener("online", () => { banner.offline = false; renderBanner()
 window.addEventListener("offline", () => { banner.offline = true; renderBanner(); });
 renderBanner();
 
-const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer) || planUi.busy;
+const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer) || planUi.busy || !!sceneUi.busyId || sceneUi.adding;
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {

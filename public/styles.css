@@ -193,3 +193,5 @@ button, nav.tabs a { -webkit-user-select: none; user-select: none; }
 .own-list { display: flex; flex-direction: column; gap: 10px; }
 .own .correct { font-size: 1rem; }
 .card.person { gap: 8px; }
+
+.field textarea { font-family: var(--font-ja); background: var(--bg); border-radius: 10px; max-height: none; }

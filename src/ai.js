@@ -45,6 +45,12 @@ export const PlanSchema = z.object({
   course: z.array(z.object({ title_ja: z.string(), goal_ja: z.string(), situation_en: z.string() })),
   sentences: z.array(z.object({ en: z.string(), ja: z.string(), step: z.number() })),
 });
+export const ScenePrepSchema = z.object({
+  title_ja: z.string(),
+  goal_ja: z.string(),
+  situation_en: z.string(),
+  sentences: z.array(z.object({ en: z.string(), ja: z.string() })),
+});
 export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
 export const PingSchema = z.object({ ok: z.boolean() });
 

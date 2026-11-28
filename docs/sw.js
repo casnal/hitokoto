@@ -1,7 +1,7 @@
 // Service worker for ひとこと英会話.
 // App files: always ask the network for the newest copy; the cache is only the offline fallback.
 // Web fonts: serve from cache at once and refresh in the background.
-const VERSION = "20261128-1712";
+const VERSION = "20261128-1727";
 const CACHE = "hitokoto-app-" + VERSION;
 const FONT_CACHE = "hitokoto-fonts";
 const SHELL = ["./", "./index.html", "./styles.css", "./app.js", "./manifest.webmanifest",
