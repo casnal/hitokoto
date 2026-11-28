@@ -1,6 +1,6 @@
-import { test } from "node:test";
+import { test } from "vitest";
 import assert from "node:assert/strict";
-import { migrate, repair, removeScene, emptyStore, VERSION } from "../src/data.js";
+import { migrate, repair, removeScene, emptyStore, VERSION } from "../src/data";
 
 // A version-1 store as the app wrote it before versions existed.
 const v1 = () => ({
@@ -48,8 +48,8 @@ test("v1: sentences become one collection that points at steps and scenes by id"
   assert.equal(d.phrases.b4.stepId, undefined);
   assert.equal(d.phrases.b1.mastered, true);
   assert.equal(d.phrases.b1.quizAt, 7);
-  assert.equal("i" in d.course.steps[0], false);
-  assert.equal(d.course.steps[0].passed, true);
+  assert.equal("i" in d.course!.steps[0], false);
+  assert.equal(d.course!.steps[0].passed, true);
 });
 
 test("v1: mistakes carry their details in err, and a sentence tracked twice becomes one record", () => {
@@ -57,7 +57,7 @@ test("v1: mistakes carry their details in err, and a sentence tracked twice beco
   assert.equal(d.phrases.m1.src, "mistake");
   assert.deepEqual(d.phrases.m1.err, { said: "I want coffee hot", reason: "語順", cat: "語順", count: 2, at: 20, first: 10, context: "カフェ" });
   assert.equal(d.phrases.m2, undefined);
-  assert.equal(d.phrases.b2.err.said, "I CTO");
+  assert.equal(d.phrases.b2.err?.said, "I CTO");
   assert.equal(d.phrases.b2.seen, true);
   assert.equal(Object.keys(d.phrases).length, 5);
 });

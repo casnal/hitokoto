@@ -1,0 +1,118 @@
+import { useRef, useState } from "react";
+import { MODELS, type ModelKey } from "../ai";
+import { LEVELS } from "../content";
+import { storageKind } from "../db";
+import { applyImport, exportBackup, importBackup, makePlan, testKey, usageUsd } from "../logic";
+import { promptInstall, standalone } from "../pwa";
+import { micOK, synthOK } from "../speech";
+import { courseSteps, emit, key, levelNow, ownPhrases, save, saveSettings, setKey, settings, store, ui } from "../state";
+
+declare const __BUILD__: string;
+
+export function SettingsView() {
+  const s = ui.set, lv = levelNow(), usd = usageUsd(), plan = ui.plan, steps = courseSteps();
+  const [keyInput, setKeyInput] = useState("");
+  const file = useRef<HTMLInputElement>(null);
+  const setLevel = (n: number) => { store.level = { n: Math.min(5, Math.max(1, n)), up: 0 }; save(); };
+  const saveKey = () => {
+    const v = keyInput.trim();
+    if (!v) { s.keyOk = false; s.keyMsg = "キーを貼りつけてください。"; emit(); return; }
+    setKey(v); setKeyInput(""); void testKey();
+  };
+  const modelSelect = (id: string, label: string, cur: ModelKey, set: (v: ModelKey) => void) => (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <select id={id} value={cur} onChange={(e) => { set(e.target.value as ModelKey); saveSettings(); }}>
+        {(Object.keys(MODELS) as ModelKey[]).map((k) => <option key={k} value={k}>{MODELS[k].label}</option>)}
+      </select>
+    </div>
+  );
+  return <>
+    <h2>設定</h2>
+    <div className="card">
+      <h3>Claude APIキー</h3>
+      {key.value ? <>
+        <div className="kv"><span>設定済み</span><b>…{key.value.slice(-4)}</b></div>
+        <div className="row">
+          <button className="btn wide" disabled={s.testing} onClick={() => void testKey()}>{s.testing ? "確かめています…" : "接続テスト"}</button>
+          <button className="btn wide" onClick={() => { s.keyMsg = "キーをこのスマホから消しました。"; s.keyOk = true; setKey(""); }}>キーを消す</button>
+        </div>
+      </> : <>
+        <ol className="steps">
+          <li>PCかスマホのブラウザで <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener">Claude Console の「APIキー」</a> を開く</li>
+          <li>「キーを作成」で、このアプリ専用のキーを新しく作る</li>
+          <li>表示されたキー（sk-ant- で始まる文字列）をコピーして、下に貼りつける</li>
+        </ol>
+        <div className="field">
+          <label htmlFor="key-input">APIキー</label>
+          <input id="key-input" type="password" placeholder="sk-ant-…" autoComplete="off" autoCapitalize="off" spellCheck={false} value={keyInput} onChange={(e) => setKeyInput(e.target.value)} />
+        </div>
+        <button className="btn primary" onClick={saveKey}>保存して接続テスト</button>
+      </>}
+      {s.keyMsg && <div className={s.keyOk ? "ok" : "err"} role="status">{s.keyMsg}</div>}
+      <p className="tip">キーはこのスマホのブラウザの中だけに保存され、Claudeとの通信にだけ使われます。スマホをなくしたときや心配なときは、Consoleでこのキーを無効にしてください。使いすぎを防ぐには、Consoleで利用上限を設定しておくと安心です。</p>
+    </div>
+
+    <div className="card">
+      <h3>AIのモデル</h3>
+      {modelSelect("model-chat", "会話と言い直しの判定", settings.chatModel, (v) => { settings.chatModel = v; })}
+      {modelSelect("model-review", "ふり返り（間違いの指摘）", settings.reviewModel, (v) => { settings.reviewModel = v; })}
+      <p className="tip">会話は返事の速さ、ふり返りは指摘のていねいさを優先した組み合わせが初期設定です。</p>
+    </div>
+
+    <div className="card">
+      <h3>会話のレベル</h3>
+      <div className="kv"><span>いま</span><b>{lv} / 5　{LEVELS[lv].name}</b></div>
+      <p className="tip">会話のたびに、間違いの数・日本語になった回数・ヒントを見た回数から自動で上下します。合わないときはここで変えられます。</p>
+      <div className="row">
+        <button className="btn wide" disabled={lv <= 1} onClick={() => setLevel(lv - 1)}>やさしくする</button>
+        <button className="btn wide" disabled={lv >= 5} onClick={() => setLevel(lv + 1)}>むずかしくする</button>
+      </div>
+    </div>
+
+    {steps.length > 0 && <div className="card">
+      <h3>コースと自分の文</h3>
+      <div className="kv"><span>コース</span><b>{steps.filter((x) => x.passed).length} / {steps.length}</b></div>
+      <div className="kv"><span>自分の文（言える / 全部）</span><b>{ownPhrases().filter((p) => p.mastered).length} / {ownPhrases().length}</b></div>
+      <p className="tip">プロフィールを書き足したら作り直せます。ステップの達成はリセットされますが、練習した文の記録は残ります。</p>
+      <button className="btn small" style={{ alignSelf: "flex-start" }} disabled={!key.value || plan.busy} onClick={() => void makePlan()}>{plan.busy ? "作っています…（1分ほど）" : "プロフィールから作り直す"}</button>
+      {plan.err && <div className="err" role="alert">{plan.err}</div>}
+    </div>}
+
+    <div className="card">
+      <h3>このスマホでの利用量（目安）</h3>
+      {(Object.keys(MODELS) as ModelKey[]).map((k) => { const x = store.usage[k] || { in: 0, out: 0 };
+        return <div className="kv" key={k}><span>{MODELS[k].label.split("（")[0]}</span><b>{Math.round((x.in + x.out) / 1000).toLocaleString()}K tokens</b></div>; })}
+      <div className="kv"><span>料金の目安</span><b>${usd.toFixed(usd < 1 ? 3 : 2)}</b></div>
+      <p className="tip">公開されている単価から計算した概算です。正確な金額はClaude Consoleで確認してください。</p>
+      <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={() => { store.usage = {}; save(); }}>ゼロにもどす</button>
+    </div>
+
+    <div className="card">
+      <h3>バックアップ</h3>
+      <p className="tip">「読み込む」は、いまのデータをバックアップの内容に置きかえます。ノートと記録はこのスマホのブラウザの中にあります。ブラウザのデータを消すと一緒に消えるので、ときどき書き出しておくと安心です（APIキーは含まれません）。</p>
+      <div className="row">
+        <button className="btn wide" onClick={exportBackup}>書き出す</button>
+        <button className="btn wide" onClick={() => file.current && file.current.click()}>読み込む</button>
+      </div>
+      <input id="backup-file" ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
+      {s.backupMsg && <div className="ok" role="status">{s.backupMsg}</div>}
+      {s.pending && <div className="row">
+        <button className="btn primary wide" onClick={() => void applyImport()}>いまのデータと置きかえる</button>
+        <button className="btn wide" onClick={() => { s.pending = null; s.backupMsg = ""; emit(); }}>やめる</button>
+      </div>}
+    </div>
+
+    <div className="card">
+      <h3>このアプリについて</h3>
+      {standalone() ? <p className="tip">インストール済みです。GitHubを更新すると、次に開いたときに自動で新しい版になります。</p>
+        : ui.shell.canInstall ? <button className="btn primary" onClick={() => void promptInstall()}>アプリとしてインストール</button>
+        : <p className="tip">Chromeの右上のメニュー（︙）から「ホーム画面に追加」または「アプリをインストール」を選ぶと、アプリのように開けます。</p>}
+      <div className="kv"><span>版</span><b>{__BUILD__}</b></div>
+      <div className="kv"><span>データの保存先</span><b>{storageKind()}</b></div>
+      <div className="kv"><span>データの保護</span><b>{ui.shell.persisted === true ? "有効" : ui.shell.persisted === false ? "未設定" : "確認中"}</b></div>
+      <div className="kv"><span>音声認識</span><b>{micOK ? "使えます" : "使えません"}</b></div>
+      <div className="kv"><span>読み上げ</span><b>{synthOK ? "使えます" : "使えません"}</b></div>
+    </div>
+  </>;
+}

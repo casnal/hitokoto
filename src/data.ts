@@ -1,39 +1,24 @@
-// The shape of everything this app stores, and how older shapes are brought up to date.
-// Pure functions: no DOM, no localStorage. Tested by test/data.test.mjs.
-//
-// Store, version 2
-//   v        2
-//   profile  { fields: { [key]: text }, facts: [{ id, text, src: "talk" | "fix", at }] }
-//   stats    { days: ["YYYY-MM-DD"], convs, recentScenes: [text] }
-//   level    { n: 1..5, up }
-//   usage    { [modelAlias]: { in, out } }
-//   phrases  { [id]: Phrase }     every sentence the learner practises, one record each
-//   course   null | { made, steps: [{ id, title, goal, situation, passed, tries, partner? }] }
-//   scenes   { [id]: { id, kind, text, want, title, goal, situation, ready, tries, passed, at, partner? } }
-//   people   { [id]: { id, name, ja, memory: [text], last, meets, at } }   partners to meet again
-//
-// Phrase
-//   id, en, ja
-//   src      "course" | "scene" | "mistake"      where it came from
-//   stepId?  course step it belongs to (by id)   sceneId?  registered scene it belongs to
-//   err?     { said, reason, cat, count, at, first, context }   present once it has been said wrongly
-//   seen, ok, mastered, quizAt, tryAt, at        practice progress, kept in this one place
+// Bringing stored or imported data of any known version to the current shape (see types.ts), and keeping it consistent.
+// Pure functions: no DOM, no storage. Tested by test/data.test.ts.
+import type { Store } from "./types";
 
+/* eslint-disable @typescript-eslint/no-explicit-any -- input here is untrusted data of unknown shape */
+type Any = any;
 export const VERSION = 2;
 
-export function emptyStore() {
+export function emptyStore(): Store {
   return { v: VERSION, profile: { fields: {}, facts: [] }, stats: { days: [], convs: 0, recentScenes: [] }, level: { n: 2, up: 0 },
     usage: {}, phrases: {}, course: null, scenes: {}, people: {} };
 }
 
-export const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
-const obj = (x) => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
-const arr = (x) => (Array.isArray(x) ? x : []);
-const str = (x) => (x == null ? "" : String(x));
-const num = (x, d = 0) => (Number.isFinite(Number(x)) ? Number(x) : d);
+export const norm = (s: unknown) => String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+const obj = (x: Any): Any => (x && typeof x === "object" && !Array.isArray(x) ? x : {});
+const arr = (x: Any): Any[] => (Array.isArray(x) ? x : []);
+const str = (x: Any): string => (x == null ? "" : String(x));
+const num = (x: Any, d = 0): number => (Number.isFinite(Number(x)) ? Number(x) : d);
 
 /** Bring stored or imported data of any known version to the current shape. Never throws. */
-export function migrate(raw) {
+export function migrate(raw: unknown): Store {
   let d = obj(raw);
   if (!Object.keys(d).length) return emptyStore();
   if (!d.v) d = v1to2(d);
@@ -42,31 +27,31 @@ export function migrate(raw) {
 
 // Version 1 had no version number: profile fields and learned facts shared one object, and sentences
 // lived in two collections (`mistakes`, `bank`) that pointed at course steps by array position.
-function v1to2(o) {
-  const out = emptyStore();
+function v1to2(o: Any): Store {
+  const out: Any = emptyStore();
   const oldProfile = obj(o.profile);
   for (const [k, v] of Object.entries(oldProfile)) if (k !== "learned" && typeof v === "string" && v.trim()) out.profile.fields[k] = v;
-  arr(oldProfile.learned).forEach((t, i) => { if (str(t).trim()) out.profile.facts.push({ id: "f" + i, text: str(t), src: "talk", at: 0 }); });
+  arr(oldProfile.learned).forEach((t: Any, i: number) => { if (str(t).trim()) out.profile.facts.push({ id: "f" + i, text: str(t), src: "talk", at: 0 }); });
 
   const st = obj(o.stats);
   out.stats = { days: arr(st.days).map(str), convs: num(st.convs), recentScenes: arr(st.scenes).map(str).slice(-5) };
   if (o.level) out.level = { n: num(obj(o.level).n, 2), up: num(obj(o.level).up) };
   out.usage = obj(o.usage);
 
-  const steps = arr(obj(o.course).steps).map((s, i) => ({ id: str(s.id) || "s" + i, title: str(s.title), goal: str(s.goal), situation: str(s.situation), passed: !!s.passed, tries: num(s.tries) }));
+  const steps = arr(obj(o.course).steps).map((s: Any, i: number) => ({ id: str(s.id) || "s" + i, title: str(s.title), goal: str(s.goal), situation: str(s.situation), passed: !!s.passed, tries: num(s.tries) }));
   if (steps.length) out.course = { made: num(obj(o.course).made), steps };
 
-  for (const [id, s] of Object.entries(obj(o.scenes))) if (s && s.text) out.scenes[id] = { ...s, id };
+  for (const [id, s] of Object.entries<Any>(obj(o.scenes))) if (s && s.text) out.scenes[id] = { ...s, id };
 
-  const byText = new Map();
-  for (const [id, b] of Object.entries(obj(o.bank))) {
+  const byText = new Map<string, Any>();
+  for (const [id, b] of Object.entries<Any>(obj(o.bank))) {
     if (!b || !b.correct) continue;
-    const p = { id, en: str(b.correct), ja: str(b.ja), src: b.scene ? "scene" : "course", seen: !!b.seen, ok: num(b.ok), mastered: !!b.mastered, quizAt: num(b.quizAt), tryAt: num(b.tryAt), at: num(b.at) };
+    const p: Any = { id, en: str(b.correct), ja: str(b.ja), src: b.scene ? "scene" : "course", seen: !!b.seen, ok: num(b.ok), mastered: !!b.mastered, quizAt: num(b.quizAt), tryAt: num(b.tryAt), at: num(b.at) };
     if (b.scene) p.sceneId = str(b.scene);
     else if (Number.isInteger(b.step) && steps[b.step]) p.stepId = steps[b.step].id;
     out.phrases[id] = p; byText.set(norm(p.en), p);
   }
-  for (const [id, m] of Object.entries(obj(o.mistakes))) {
+  for (const [id, m] of Object.entries<Any>(obj(o.mistakes))) {
     if (!m || !m.correct) continue;
     const err = { said: str(m.said), reason: str(m.reason), cat: str(m.cat), count: Math.max(1, num(m.count, 1)), at: num(m.at), first: num(m.first) || num(m.at), context: str(m.scene) };
     const same = byText.get(norm(m.correct));
@@ -81,8 +66,8 @@ function v1to2(o) {
   }
 
   // Every conversation used to save its partner, so the same character piled up. Keep one per name and role.
-  const seen = new Map();
-  Object.values(obj(o.people)).filter((x) => x && x.name).sort((a, b) => num(b.at) - num(a.at)).forEach((x) => {
+  const seen = new Map<string, Any>();
+  Object.values<Any>(obj(o.people)).filter((x) => x && x.name).sort((a, b) => num(b.at) - num(a.at)).forEach((x) => {
     const key = str(x.name) + "|" + str(x.ja), first = seen.get(key);
     if (first) { first.meets += num(x.meets, 1); first.memory = [...arr(x.memory), ...first.memory].slice(-10); }
     else { const p = { id: str(x.id), name: str(x.name), ja: str(x.ja), memory: arr(x.memory).map(str), last: str(x.last), meets: num(x.meets, 1), at: num(x.at) }; seen.set(key, p); out.people[p.id] = p; }
@@ -91,17 +76,17 @@ function v1to2(o) {
 }
 
 /** Fill in anything missing and drop references to things that no longer exist. Safe to run any time. */
-export function repair(input) {
-  const d = Object.assign(emptyStore(), obj(input));
+export function repair(input: unknown): Store {
+  const d: Any = Object.assign(emptyStore(), obj(input));
   d.v = Math.max(VERSION, num(d.v, VERSION));
-  d.profile = { fields: obj(obj(d.profile).fields), facts: arr(obj(d.profile).facts).filter((f) => f && str(f.text).trim()) };
-  d.profile.facts.forEach((f, i) => { if (!f.id) f.id = "f" + i; if (f.src !== "fix") f.src = "talk"; });
+  d.profile = { fields: obj(obj(d.profile).fields), facts: arr(obj(d.profile).facts).filter((f: Any) => f && str(f.text).trim()) };
+  d.profile.facts.forEach((f: Any, i: number) => { if (!f.id) f.id = "f" + i; if (f.src !== "fix") f.src = "talk"; });
   d.stats = { days: arr(obj(d.stats).days).map(str), convs: num(obj(d.stats).convs), recentScenes: arr(obj(d.stats).recentScenes).map(str).slice(-5) };
   d.level = { n: Math.min(5, Math.max(1, Math.round(num(obj(d.level).n, 2)))), up: num(obj(d.level).up) };
   d.usage = obj(d.usage); d.scenes = obj(d.scenes); d.people = obj(d.people); d.phrases = obj(d.phrases);
   if (d.course && !arr(d.course.steps).length) d.course = null;
-  const stepIds = new Set(d.course ? d.course.steps.map((s) => s.id) : []);
-  for (const [id, p] of Object.entries(d.phrases)) {
+  const stepIds = new Set<string>(d.course ? d.course.steps.map((s: Any) => s.id) : []);
+  for (const [id, p] of Object.entries<Any>(d.phrases)) {
     if (!p || !str(p.en).trim()) { delete d.phrases[id]; continue; }
     p.id = id;
     if (!["course", "scene", "mistake"].includes(p.src)) p.src = p.err ? "mistake" : "course";
@@ -114,7 +99,7 @@ export function repair(input) {
 }
 
 /** Remove a registered scene. Sentences already practised stay as the learner's own; the rest go with it. */
-export function removeScene(d, sceneId) {
+export function removeScene(d: Store, sceneId: string): void {
   for (const [id, p] of Object.entries(d.phrases)) {
     if (p.sceneId !== sceneId) continue;
     if (p.seen || p.mastered || p.err) delete p.sceneId; else delete d.phrases[id];
