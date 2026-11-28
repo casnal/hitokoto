@@ -60,10 +60,10 @@ export async function stored(page: Page): Promise<any> {
     const open = indexedDB.open("hitokoto");
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
-      const db = open.result, out: any = {}, names = ["phrases", "scenes", "people", "talks", "heard", "checks", "episodes", "kv"];
+      const db = open.result, out: any = {}, names = ["phrases", "scenes", "people", "talks", "heard", "checks", "episodes", "transcripts", "kv"];
       const tx = db.transaction(names, "readonly");
       names.forEach((n) => { const r = tx.objectStore(n).getAll(); r.onsuccess = () => { out[n] = r.result; }; });
-      tx.oncomplete = () => { db.close(); const kv = Object.fromEntries(out.kv.map((x: any) => [x.k, x.v])); resolve({ ...kv, phrases: out.phrases, scenes: out.scenes, people: out.people, talks: out.talks, heard: out.heard, checks: out.checks, episodes: out.episodes }); };
+      tx.oncomplete = () => { db.close(); const kv = Object.fromEntries(out.kv.map((x: any) => [x.k, x.v])); resolve({ ...kv, phrases: out.phrases, scenes: out.scenes, people: out.people, talks: out.talks, heard: out.heard, checks: out.checks, episodes: out.episodes, transcripts: out.transcripts }); };
     };
   }));
 }

@@ -14,8 +14,8 @@ export const K = { settings: "hitokoto-settings", key: "hitokoto-api-key", talk:
 
 /* ---------- settings and key (small, synchronous, kept in localStorage) ---------- */
 export type Theme = "system" | "light" | "dark";
-export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey; theme: Theme; checkDays: number }
-export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus", theme: "system", checkDays: 30 } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
+export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey; theme: Theme; checkDays: number; keepTranscripts: boolean }
+export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus", theme: "system", checkDays: 30, keepTranscripts: false } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
 export const saveSettings = () => { lsSet(K.settings, settings); emit(); };
 
 export const key = { value: (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })() };

@@ -49,7 +49,7 @@ test("finishing the last step offers the next course, built from how this one we
   expect(user).toContain("- I lead the engineering team.");
 
   const d = await stored(page);
-  expect(d.meta).toEqual({ v: 5 });
+  expect(d.meta).toEqual({ v: 6 });
   expect(d.course).toMatchObject({ n: 2 });
   expect(d.history).toHaveLength(1);
   expect(d.history[0]).toMatchObject({ n: 1, steps: [{ passed: true }, { passed: true }] });

@@ -2,13 +2,13 @@
 // transactions (logic.ts). Nothing about the learner is held in memory between the two.
 import Dexie, { type Table } from "dexie";
 import { emptyStore, migrate, repair, VERSION } from "./data";
-import type { Check, Course, Episode, Heard, Level, Person, Phrase, Profile, Scene, SoundReport, Stats, Store, TalkLog, Usage } from "./types";
+import type { Check, Course, Episode, Heard, Transcript, Level, Person, Phrase, Profile, Scene, SoundReport, Stats, Store, TalkLog, Usage } from "./types";
 
 /** Single-row values, stored by key in the `kv` table. */
 export interface KV { meta: { v: number }; profile: Profile; stats: Stats; level: Level; usage: Usage; course: Course | null; history: Course[]; sounds: SoundReport | null }
 const SINGLES = ["profile", "stats", "level", "usage", "course", "history", "sounds"] as const;
 /** Tables of records keyed by id. */
-const TABLES = ["phrases", "scenes", "people", "talks", "heard", "checks", "episodes"] as const;
+const TABLES = ["phrases", "scenes", "people", "talks", "heard", "checks", "episodes", "transcripts"] as const;
 const LS = { data: "hitokoto-data", v1copy: "hitokoto-data-v1", moved: "hitokoto-data-moved-to-idb", beforeImport: "hitokoto-data-before-import" };
 
 class HitokotoDB extends Dexie {
@@ -19,12 +19,14 @@ class HitokotoDB extends Dexie {
   heard!: Table<Heard, string>;
   checks!: Table<Check, string>;
   episodes!: Table<Episode, string>;
+  transcripts!: Table<Transcript, string>;
   kv!: Table<{ k: string; v: unknown }, string>;
   constructor() {
     super("hitokoto");
     this.version(1).stores({ phrases: "id, src, stepId, sceneId", scenes: "id", people: "id", kv: "k" });
     this.version(2).stores({ talks: "id, at", heard: "id, at", checks: "id, at" });       // progress and pronunciation records
     this.version(3).stores({ phrases: "id, src, stepId, sceneId, episodeId", episodes: "id" });   // stories
+    this.version(4).stores({ transcripts: "id, at" });                                     // full conversation records
   }
 }
 export const db = new HitokotoDB();

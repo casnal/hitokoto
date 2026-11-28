@@ -77,7 +77,7 @@ export async function reviewTalk(t: Ctx): Promise<ReviewResult> {
   return applyReview(t, data, stories);
 }
 function applyReview(t: Ctx, data: ReviewReply, stories: Episode[]): Promise<ReviewResult> {
-  return db.transaction("rw", [db.phrases, db.scenes, db.people, db.talks, db.episodes, db.kv], async () => {
+  return db.transaction("rw", [db.phrases, db.scenes, db.people, db.talks, db.episodes, db.transcripts, db.kv], async () => {
     const now = Date.now();
     const phrases = await db.phrases.toArray(), byId = new Map(phrases.map((p) => [p.id, p])), changed = new Map<string, Phrase>();
     const profile = await kvGet("profile"), have = new Set(profile.facts.map((f) => f.text));
@@ -156,9 +156,25 @@ function applyReview(t: Ctx, data: ReviewReply, stories: Episode[]): Promise<Rev
     await kvSet("level", lv.level);
     out.level = { from: lv.from, to: lv.to, almost: lv.almost };
     await kvUpdate("stats", (s) => { s.convs = (s.convs || 0) + 1; s.days = withToday(s.days); });
+    // the full record, only when the learner has turned it on
+    if (settings.keepTranscripts) {
+      await db.transcripts.add({ id: "r" + now.toString(36), at: now, kind: t.kind, scene: t.scene, goal: t.goal, partner: t.partner ? t.partner.name + "（" + t.partner.ja + "）" : "",
+        level: levelOf(before), build: typeof __BUILD__ === "string" ? __BUILD__ : "dev", chatModel: MODELS[settings.chatModel].id, reviewModel: MODELS[settings.reviewModel].id,
+        system: t.system, hintCount: t.hintCount || 0,
+        lines: t.items.map((i) => (i.who === "ai" ? { who: "ai" as const, text: i.en || "", ja: i.ja } : { who: "me" as const, text: i.text || "", ms: i.ms })),
+        review: { summary: out.summary, facts: out.facts,
+          mistakes: ms.slice(0, 8).map((x) => ({ said: clip(x.said, 300), correct: clip(x.correct, 200), reason: clip(x.reason_ja, 120), cat: x.category })),
+          retries: out.retries.map((r) => ({ en: (byId.get(r.id) || { en: "" }).en, status: r.ok ? "ok" : "again" })),
+          stories: toldStories.map((x) => ({ title: x.title, status: x.status })) } });
+      const old = await db.transcripts.orderBy("at").reverse().offset(KEEP_TRANSCRIPTS).primaryKeys();
+      await db.transcripts.bulkDelete(old);
+    }
     return out;
   });
 }
+
+const KEEP_TRANSCRIPTS = 200;
+export const deleteTranscripts = () => db.transcripts.clear().then(() => { toast("会話の記録を消しました。"); });
 
 /* ---------- my own scenes: situations the learner registers ---------- */
 export async function prepareScene(sc: Scene) {
@@ -434,13 +450,28 @@ export async function testKey() {
   } catch (e) { s.keyOk = false; s.keyMsg = errCopy(e); }
   s.testing = false; emit();
 }
+const backupJson = async () => JSON.stringify({ app: "hitokoto", version: VERSION, exported: new Date().toISOString(), data: await readAll() }, null, 2);
 export async function exportBackup() {
-  const blob = new Blob([JSON.stringify({ app: "hitokoto", version: VERSION, exported: new Date().toISOString(), data: await readAll() }, null, 2)], { type: "application/json" });
+  const blob = new Blob([await backupJson()], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = "hitokoto-backup-" + dayStr() + ".json";
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   toast("バックアップを書き出しました。");
+}
+/**
+ * Hand the backup to another app through the share sheet. Android Chrome will not share a .json file, so the same JSON
+ * goes as a text file; importBackup reads either.
+ */
+const shareFile = (text: string) => new File([text], "hitokoto-backup-" + dayStr() + ".txt", { type: "text/plain" });
+export const canShareBackup = () => typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof navigator.canShare === "function" && navigator.canShare({ files: [shareFile("{}")] });
+export async function shareBackup() {
+  try {
+    await navigator.share({ files: [shareFile(await backupJson())], title: "ひとこと英会話のバックアップ" });
+  } catch (e) {
+    if ((e as { name?: string }).name === "AbortError") return;          // the learner closed the share sheet
+    toast("共有できませんでした。「書き出す」で保存してから、ファイルを送ってください。");
+  }
 }
 /** Restoring a backup replaces what is on this device. The file is checked and migrated first; nothing changes until the learner confirms. */
 export async function importBackup(file: File) {

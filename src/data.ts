@@ -3,11 +3,11 @@
 import type { Store } from "./types";
 
 type Any = any;
-export const VERSION = 5;
+export const VERSION = 6;
 
 export function emptyStore(): Store {
   return { v: VERSION, profile: { fields: {}, facts: [] }, stats: { days: [], convs: 0, recentScenes: [] }, level: { n: 2, up: 0 },
-    usage: {}, phrases: {}, course: null, history: [], scenes: {}, people: {}, talks: {}, heard: {}, checks: {}, sounds: null, episodes: {} };
+    usage: {}, phrases: {}, course: null, history: [], scenes: {}, people: {}, talks: {}, heard: {}, checks: {}, sounds: null, episodes: {}, transcripts: {} };
 }
 
 export const norm = (s: unknown) => String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -77,12 +77,14 @@ function v1to2(o: Any): Store {
 /** Fill in anything missing and drop references to things that no longer exist. Safe to run any time. */
 export function repair(input: unknown): Store {
   const d: Any = Object.assign(emptyStore(), obj(input));
-  d.v = Math.max(VERSION, num(d.v, VERSION));   // versions 2 to 5 differ only in fields that are filled in below
+  d.v = Math.max(VERSION, num(d.v, VERSION));   // versions 2 to 6 differ only in fields that are filled in below
   d.profile = { fields: obj(obj(d.profile).fields), facts: arr(obj(d.profile).facts).filter((f: Any) => f && str(f.text).trim()) };
   d.profile.facts.forEach((f: Any, i: number) => { if (!f.id) f.id = "f" + i; if (f.src !== "fix") f.src = "talk"; });
   d.stats = { days: arr(obj(d.stats).days).map(str), convs: num(obj(d.stats).convs), recentScenes: arr(obj(d.stats).recentScenes).map(str).slice(-5) };
   d.level = { n: Math.min(5, Math.max(1, Math.round(num(obj(d.level).n, 2)))), up: num(obj(d.level).up) };
   d.usage = obj(d.usage); d.scenes = obj(d.scenes); d.people = obj(d.people); d.phrases = obj(d.phrases);
+  // version 6: full conversation records (kept only when the learner turns them on)
+  d.transcripts = obj(d.transcripts);
   // version 5: stories the learner prepared
   d.episodes = obj(d.episodes);
   // version 4: conversation logs, heard attempts and check results start empty

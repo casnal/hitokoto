@@ -23,7 +23,7 @@ test("a story written in Japanese becomes an English story with tags, and its se
   expect(fake.bodies[i].messages[0].content).toContain("夜市で迷子になった");
 
   const d = await stored(page);
-  expect(d.meta).toEqual({ v: 5 });
+  expect(d.meta).toEqual({ v: 6 });
   expect(d.episodes[0]).toMatchObject({ title: "台北の夜市", ready: true, level: 3, tags: ["旅行", "雑談"], keywords: ["Taipei", "family", "night market", "lost", "kind woman"] });
   const sents = d.phrases.filter((p: any) => p.episodeId === d.episodes[0].id);
   expect(sents.map((p: any) => [p.src, p.en])).toEqual([["episode", "Last month I went to Taipei with my family."], ["episode", "We got lost at a night market."], ["episode", "A kind woman showed us the way."]]);

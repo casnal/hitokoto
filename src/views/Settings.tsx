@@ -3,7 +3,9 @@ import { Progress } from "@/components/ui/progress";
 import { MODELS, type ModelKey } from "../ai";
 import { CHECK_INTERVALS, LEVELS } from "../content";
 import { useData } from "../data-context";
-import { applyImport, deleteCourse, exportBackup, importBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
+import { useLiveQuery } from "dexie-react-hooks";
+import { db } from "../db";
+import { applyImport, canShareBackup, deleteCourse, deleteTranscripts, exportBackup, importBackup, shareBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
 import { levelOf, ownPhrases } from "../select";
 import { promptInstall, standalone } from "../pwa";
 import { micOK, synthOK } from "../speech";
@@ -13,10 +15,10 @@ import { talk } from "../talk/effects";
 import { setTheme } from "../theme";
 import { Confirm } from "./parts";
 
-declare const __BUILD__: string;
 
 export function SettingsView() {
   const d = useData(), own = ownPhrases(d.phrases);
+  const transcripts = useLiveQuery(() => db.transcripts.count());
   const s = ui.set, lv = levelOf(d.level), usd = usageUsd(d.usage), plan = ui.plan, steps = d.course ? d.course.steps : [];
   const [keyInput, setKeyInput] = useState("");
   const file = useRef<HTMLInputElement>(null);
@@ -135,17 +137,35 @@ export function SettingsView() {
     <div className="card">
       <h3>バックアップ</h3>
       <p className="tip">「読み込む」は、いまのデータをバックアップの内容に置きかえます。ノートと記録はこのスマホのブラウザの中にあります。ブラウザのデータを消すと一緒に消えるので、ときどき書き出しておくと安心です（APIキーは含まれません）。</p>
+      {canShareBackup() && <>
+        <button className="btn primary" onClick={() => void shareBackup()}>共有する（Claudeアプリなどへ送る）</button>
+        <p className="tip">共有するファイルには、プロフィール、まちがいノート、話のネタ{settings.keepTranscripts ? "、会話の全文" : ""}などがすべて入ります。送る先を確かめてから選んでください。</p>
+      </>}
       <div className="row">
         <button className="btn wide" onClick={() => void exportBackup()}>書き出す</button>
         <button className="btn wide" onClick={() => file.current && file.current.click()}>読み込む</button>
       </div>
-      <input id="backup-file" ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
+      <input id="backup-file" ref={file} type="file" accept="application/json,.json,text/plain,.txt" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
       {!s.pending && s.backupMsg && <div className="err" role="alert">{s.backupMsg}</div>}
       <Confirm open={!!s.pending} onOpenChange={(o) => { if (!o) { s.pending = null; s.backupMsg = ""; emit(); } }} title="いまのデータと置きかえますか？" action="いまのデータと置きかえる"
         onConfirm={() => { talk.dispatch({ type: "LEAVE" }); quiz.dispatch({ type: "RESET" }); void applyImport(); }}>
         <div>{s.backupMsg}</div>
         <div>このスマホにあるいまのデータは、バックアップの内容に置きかわります。直前の状態は端末内に1世代だけ残ります。</div>
       </Confirm>
+    </div>
+
+    <div className="card">
+      <h3>会話の記録（改善用）</h3>
+      <label className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
+        <input type="checkbox" id="opt-transcripts" checked={settings.keepTranscripts} onChange={(e) => { settings.keepTranscripts = e.target.checked; saveSettings(); }} />
+        <span>会話の全文を残す</span>
+      </label>
+      <p className="tip">オンにすると、ふり返りを終えた会話について、やりとりの全文、AIに渡した指示、ふり返りの結果を、このスマホに新しい順に200件まで残します。アプリの改善のための記録で、バックアップに含まれます。外へは送りません。</p>
+      <div className="kv"><span>残っている会話</span><b>{transcripts ?? 0} 件</b></div>
+      {(transcripts ?? 0) > 0 && <Confirm title="会話の記録をすべて消しますか？" action="すべて消す" onConfirm={() => void deleteTranscripts()}
+        trigger={<button className="btn small" style={{ alignSelf: "flex-start" }}>すべて消す</button>}>
+        <div>残っている {transcripts} 件の会話の全文を消します。まちがいノートや上達の記録は消えません。元には戻せません。</div>
+      </Confirm>}
     </div>
 
     <div className="card">
