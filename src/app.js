@@ -1,4 +1,4 @@
-import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema, PlanSchema, ScenePrepSchema } from "./ai.js";
+import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema, PlanSchema, ScenePrepSchema, FixSchema } from "./ai.js";
 
 /* ---------- fixed content ---------- */
 const CATEGORIES = [
@@ -25,13 +25,14 @@ const PROFILE = [
     { k: "name", label: "呼ばれたい名前", ph: "例：Ken", en: "wants to be called" },
     { k: "age", label: "年齢・年代", ph: "例：40代", en: "age" },
     { k: "gender", label: "性別", ph: "", en: "gender" },
-    { k: "from", label: "出身", ph: "例：福岡", en: "hometown" },
+    { k: "from", label: "出身（自己紹介で「I'm from ～」と言う場所）", ph: "例：東京（育った場所・自分の地元だと思う場所）", en: "says \"I'm from ...\" about (the place they identify with)" },
+    { k: "born", label: "生まれた場所（出身と違う場合）", ph: "例：横浜（3歳まで）", en: "was born in (not necessarily what they call home)" },
   ] },
   { sec: "家族・くらし", items: [
     { k: "family", label: "家族構成", ph: "例：妻、小学生の娘が2人", en: "family" },
     { k: "pets", label: "ペット", ph: "例：柴犬のモモ", en: "pets" },
     { k: "home", label: "いま住んでいる場所", ph: "例：横浜", en: "lives in" },
-    { k: "lived", label: "住んだことがある場所", ph: "例：大阪に5年、シンガポールに2年", en: "has lived in" },
+    { k: "lived", label: "住んだことがある場所", ph: "例：4〜7歳はニューヨーク、その後ずっと東京、ここ3年は札幌", en: "has lived in" },
   ] },
   { sec: "仕事", items: [
     { k: "company", label: "会社・業種", ph: "例：SaaSのスタートアップ、社員50人", en: "company / industry" },
@@ -363,7 +364,7 @@ function scenesSection() {
       sc.goal ? el("div", null, el("span", { class: "goal-line", style: "margin-top:0" }, "目標：" + sc.goal)) : null,
       el("div", { class: "tip" }, clip(sc.text, open ? 800 : 60) + (!open && sc.text.length > 60 ? "…" : "")));
     if (open && own.length) card.append(el("h3", null, "この場面で言う文（先に聞いて、まねしてみよう）"),
-      el("div", { class: "own-list" }, own.map((b) => el("div", { class: "own" }, el("div", { class: "correct", lang: "en" }, el("span", null, b.correct), spk(b.correct)), el("div", { class: "tip" }, b.ja)))));
+      ownList(own));
     card.append(el("div", { class: "row" },
       sc.ready ? el("button", { class: "btn primary wide", disabled: apiKey ? null : true, onclick: () => startTalk({ scene: sc }) }, "この場面を話す")
         : el("button", { class: "btn primary wide", disabled: !apiKey || sceneUi.busyId ? true : null, onclick: () => prepareScene(sc) }, busy ? "準備しています…（30秒ほど）" : "場面を準備する"),
@@ -382,6 +383,44 @@ function scenesSection() {
   else sec.append(el("button", { class: "btn", onclick: () => { sceneUi.adding = true; renderTalk(); } }, "＋ 場面を登録する"));
   if (sceneUi.err) sec.append(el("div", { class: "err", role: "alert" }, sceneUi.err));
   return sec;
+}
+
+/* ---------- correcting one of the learner's own sentences ---------- */
+const fixUi = { id: "", busy: false, err: "" };
+async function fixSentence(b) {
+  const note = clip(($("#fix-note") ? $("#fix-note").value : "").trim(), 300);
+  if (!note || fixUi.busy) return;
+  fixUi.busy = true; fixUi.err = ""; renderTalk();
+  try {
+    const { data } = await ai({ model: settings.reviewModel, effort: "low", maxTokens: 4000, schema: FixSchema,
+      system: `A Japanese beginner practises saying true sentences about their own life in English. One prepared sentence is wrong or not what they would really say, and they explain why in Japanese. Rewrite it.
+- en: the corrected first-person sentence, plain natural spoken English, at most 12 words, serving the same purpose in conversation as the original.
+- ja: its natural Japanese meaning.
+- fact_ja: the underlying fact or preference about the learner, as one short Japanese phrase that would stop the same mistake in future sentences (for example 「出身は東京と言う（横浜は3歳までで、出身としては言わない）」).`,
+      messages: [{ role: "user", content: `Sentence: ${b.correct}\nMeaning: ${b.ja}\nWhat is wrong (learner's words): ${note}\n\nProfile:\n${profileLines(store.profile).join("\n") || "- (empty)"}` }] });
+    const en = clip(data.en, 200).trim(); if (!en) throw { code: "bad_output" };
+    Object.assign(b, { correct: en, ja: clip(data.ja, 200), seen: false, ok: 0, mastered: false, quizAt: 0 });
+    const fact = clip(data.fact_ja, 120).trim();
+    if (fact && !(store.profile.learned || []).includes(fact)) store.profile.learned = [...(store.profile.learned || []), fact].slice(-40);
+    save(); fixUi.id = "";
+  } catch (e) { fixUi.err = "直せませんでした。" + errCopy(e); }
+  fixUi.busy = false; renderAll();
+}
+function ownList(own) {
+  return el("div", { class: "own-list" }, own.map((b) => {
+    const row = el("div", { class: "own" },
+      el("div", { class: "correct", lang: "en" }, el("span", null, b.correct), spk(b.correct),
+        el("button", { class: "spk", onclick: () => { fixUi.id = fixUi.id === b.id ? "" : b.id; fixUi.err = ""; renderTalk(); } }, fixUi.id === b.id ? "とじる" : "直す")),
+      el("div", { class: "tip" }, b.ja));
+    if (fixUi.id === b.id) row.append(el("div", { class: "field", style: "margin-top:6px" },
+        el("label", { for: "fix-note" }, "どこが違う？ 実際にはどう言う？（日本語でOK）"),
+        el("textarea", { id: "fix-note", rows: "2", maxlength: "300", placeholder: "例：横浜は3歳までなので、出身は東京と言う" })),
+      el("div", { class: "row", style: "margin-top:6px" },
+        el("button", { class: "btn primary small", disabled: fixUi.busy || !apiKey ? true : null, onclick: () => fixSentence(b) }, fixUi.busy ? "直しています…" : "この文を直す"),
+        el("button", { class: "btn small", disabled: fixUi.busy ? true : null, onclick: () => { delete store.bank[b.id]; save(); fixUi.id = ""; renderAll(); } }, "この文は使わない")),
+      fixUi.err ? el("div", { class: "err", role: "alert" }, fixUi.err) : null);
+    return row;
+  }));
 }
 
 /* ---------- the personal plan: a course for this learner, and the sentences they will need ---------- */
@@ -403,7 +442,8 @@ sentences: exactly 4 per step (40 in total), each tagged with its step number (0
 - First-person sentences this learner would truly say in that step, built from the real facts in the profile (translate Japanese facts into English; write names of people and places in Latin letters). No placeholders and no invented facts: when the profile lacks a fact, write a sentence that is true for anyone in their position.
 - At most 9 words for steps 0-3, at most 13 words afterwards. Plain, natural spoken English.
 - ja: the natural Japanese meaning.
-- Keep any existing sentence the user lists when it still fits, with the same English wording.`;
+- Keep any existing sentence the user lists when it still fits, with the same English wording.
+- Read the profile the way a person would talk about themselves, not as form answers to translate one by one. "I'm from ..." names the place they grew up in or call home, never a birthplace they left as a small child; a place they lived only briefly belongs in "I lived in ... when I was a child", if anywhere. When facts seem to conflict, the learner's own notes and the facts they added later win.`;
   const user = `Profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${allBank().filter((b) => !b.scene).map((b) => "- " + b.correct).join("\n") || "- (none)"}`;
   try {
     const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
@@ -644,7 +684,7 @@ function courseCard() {
       el("span", { class: "step-n" + (x.passed ? " done" : "") }, x.passed ? "✓" : String(x.i + 1)), el("span", null, x.title)))) : null,
     el("div", null, el("div", { class: "tip" }, "ステップ " + (cur.i + 1) + (cur.passed ? "（達成済み）" : "")), el("h2", null, cur.title), el("div", { class: "goal-line" }, "目標：" + cur.goal)));
   if (own.length) card.append(el("h3", null, "このステップで使う、あなたの文（先に聞いて、まねしてみよう）"),
-    el("div", { class: "own-list" }, own.map((b) => el("div", { class: "own" }, el("div", { class: "correct", lang: "en" }, el("span", null, b.correct), spk(b.correct)), el("div", { class: "tip" }, b.ja)))));
+    ownList(own));
   card.append(el("button", { class: "btn primary", disabled: apiKey ? null : true, onclick: () => startTalk({ step: cur }) }, "このステップを話す"));
   return card;
 }
@@ -1052,7 +1092,7 @@ window.addEventListener("online", () => { banner.offline = false; renderBanner()
 window.addEventListener("offline", () => { banner.offline = true; renderBanner(); });
 renderBanner();
 
-const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer) || planUi.busy || !!sceneUi.busyId || sceneUi.adding;
+const busyNow = () => (talk && talk.phase !== "review") || (quiz && !quiz.result && quiz.answer) || planUi.busy || !!sceneUi.busyId || sceneUi.adding || !!fixUi.id;
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {

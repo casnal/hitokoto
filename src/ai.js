@@ -51,6 +51,7 @@ export const ScenePrepSchema = z.object({
   situation_en: z.string(),
   sentences: z.array(z.object({ en: z.string(), ja: z.string() })),
 });
+export const FixSchema = z.object({ en: z.string(), ja: z.string(), fact_ja: z.string() });
 export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
 export const PingSchema = z.object({ ok: z.boolean() });
 
