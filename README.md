@@ -24,6 +24,7 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 | vite-plugin-pwa + Workbox | Service Worker、マニフェスト、オフライン起動、更新 |
 | Anthropic SDK + zod | Claude の呼び出しと構造化出力 |
 | Vitest / Playwright | 単体テスト / 通しテスト |
+| Oxlint（型情報つき） | 不具合になりやすい書き方の検出 |
 
 | ファイル | 役割 |
 |---|---|
@@ -74,6 +75,12 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 
 採点の基準は `src/prompts.ts` の `checkSystem`、問いは `src/content.ts` の `CHECK_TASKS` にある。結果を月ごとに比べるためのものなので、どちらも変えると過去の結果と比べられなくなる。変える場合は、その旨を結果に残す仕組みを先に入れること。
 
+## Lint について
+
+ESLint ではなく Oxlint を使っている。typescript-eslint が TypeScript 7 に未対応（2026年11月時点で 6.1 未満まで）で、型情報を使うルールが動かないため。Oxlint は TypeScript 7 の型情報を使える。
+
+ルールは `.oxlintrc.json` に、不具合につながる種類だけを入れている（既定のルール群は切ってある）。増やすときも、見た目の好みではなく、このコードで実際に起きうる不具合を防ぐものに限る。
+
 ## データを変えるとき
 
 `src/types.ts` の型を変え、`src/data.ts` の `VERSION` を上げて `migrate()` に変換を足し、`test/data.test.ts` に旧形式のサンプルを加える。移行前のデータは端末に残る（版1は `hitokoto-data-v1`、localStorage 時代のデータは `hitokoto-data-moved-to-idb`）。
@@ -84,11 +91,12 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 npm install
 npm run dev         # 開発サーバー
 npm run typecheck   # 型チェック
+npm run lint        # Lint（Oxlint。待っていない Promise、フックの規則、switch の網羅性、未使用のコード）
 npm test            # 単体テスト（データの移行、状態遷移、単語の突き合わせやレベル判定などの純粋関数）
 npm run build       # dist/ を作る
 npm run e2e         # 通しテスト（ビルドしたものに対して。Claude API とマイクは偽物に差し替え）
 ```
 
-push のたびに GitHub Actions（`.github/workflows/ci.yml`）が、型チェック → 単体テスト → ビルド → 通しテストを実行する。`main` への push で、すべて通ったときだけ、テストしたビルドそのものが Pages に公開される。ビルド成果物（`dist/`）はコミットしない。Node の版は `.nvmrc`。
+push のたびに GitHub Actions（`.github/workflows/ci.yml`）が、型チェック → Lint → 単体テスト → ビルド → 通しテストを実行する。`main` への push で、すべて通ったときだけ、テストしたビルドそのものが Pages に公開される。ビルド成果物（`dist/`）はコミットしない。Node の版は `.nvmrc`。
 
 通しテストは `e2e/` にある。`app.spec.ts`（初回設定、会話とふり返り、場面、文の訂正、言い直し、旧データの引き継ぎとバックアップ、ヒントのドロワーとプロフィールのシート）、`course.spec.ts`（修了と次のコース、作り直し、削除）、`progress.spec.ts`（単語ごとの聞き取り結果、録音、定点チェック、案内の間隔）、`pwa.spec.ts`（オフライン起動）。

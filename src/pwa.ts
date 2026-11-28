@@ -13,7 +13,6 @@ const busyNow = () => talkActive() || quizActive() || checkActive() || ui.plan.b
 let applyUpdate: ((reload?: boolean) => Promise<void>) | null = null;
 export function updateNow() { if (applyUpdate) void applyUpdate(true); else location.reload(); }
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- beforeinstallprompt and wakeLock are not in every DOM typing */
 let installEvent: any = null;
 export async function promptInstall() {
   const e = installEvent; installEvent = null; ui.shell.canInstall = false;

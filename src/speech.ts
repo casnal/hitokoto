@@ -31,7 +31,6 @@ export function say(text: string, opts: { slow?: boolean; onEnd?: () => void } =
 export function quiet() { if (synthOK) speechSynthesis.cancel(); }
 export function hush() { micStop(); quiet(); }
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- SpeechRecognition is not in the standard DOM typings */
 const SRClass: any = typeof window !== "undefined" ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition : null;
 export const micOK = !!SRClass;
 export type Lang = "en-US" | "ja-JP";

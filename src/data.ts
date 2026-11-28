@@ -2,7 +2,6 @@
 // Pure functions: no DOM, no storage. Tested by test/data.test.ts.
 import type { Store } from "./types";
 
-/* eslint-disable @typescript-eslint/no-explicit-any -- input here is untrusted data of unknown shape */
 type Any = any;
 export const VERSION = 4;
 
