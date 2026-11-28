@@ -4,7 +4,8 @@
   "description": "AIと英語で話して、間違いをノートにためる自分用の英会話練習PWA",
   "scripts": {
     "build": "node build.mjs",
-    "serve": "npx --yes serve docs"
+    "serve": "npx --yes serve docs",
+    "test": "node --test test/*.test.mjs"
   },
   "license": "UNLICENSED",
   "dependencies": {

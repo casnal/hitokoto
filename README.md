@@ -20,10 +20,15 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 - 音声入力はブラウザの音声認識（Android の Chrome）、読み上げは端末の音声合成。
 - ノートや記録も端末の `localStorage` に保存。設定画面からバックアップを書き出し／読み込みできる。
 
+## データ
+
+保存するデータの構造は `src/data.js` の冒頭に書いてある（現在は版2）。構造を変えるときは、版を上げて `migrate()` に変換を足し、`test/data.test.mjs` に旧形式のサンプルを追加する。起動時とバックアップの読み込み時に必ず `migrate()` を通る。版1のデータは、移行前の内容がそのまま `hitokoto-data-v1` に残る。
+
 ## 開発
 
 ```bash
 npm install
+npm test        # データの移行と整合性のテスト
 npm run build   # src/ と public/ から docs/ を作る
 npm run serve   # docs/ をローカルで開く
 ```

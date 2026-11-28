@@ -1,3 +1,4 @@
+import { migrate, removeScene, VERSION as DATA_VERSION } from "./data.js";
 import { askJSON, MODELS, CATS, ChatSchema, ReviewSchema, QuizSchema, PingSchema, PlanSchema, ScenePrepSchema, FixSchema } from "./ai.js";
 
 /* ---------- fixed content ---------- */
@@ -55,11 +56,13 @@ const PROFILE = [
   ] },
 ];
 const PROFILE_ITEMS = PROFILE.flatMap((s) => s.items);
-const profileFilled = (p) => PROFILE_ITEMS.some((f) => p && p[f.k]) || ((p && p.learned) || []).length > 0;
+const profileFilled = (p) => PROFILE_ITEMS.some((f) => p.fields[f.k]) || p.facts.length > 0;
 // The learner's profile as lines for a prompt.
 function profileLines(p) {
-  const out = PROFILE_ITEMS.filter((f) => p[f.k]).map((f) => `- ${f.en}: ${clip(p[f.k], f.max || 160)}`);
-  (p.learned || []).forEach((x) => out.push("- " + clip(x, 120)));
+  const out = PROFILE_ITEMS.filter((f) => p.fields[f.k]).map((f) => `- ${f.en}: ${clip(p.fields[f.k], f.max || 160)}`);
+  p.facts.filter((x) => x.src !== "fix").forEach((x) => out.push("- " + clip(x.text, 120)));
+  const fixes = p.facts.filter((x) => x.src === "fix");
+  if (fixes.length) { out.push("Corrections the learner made themselves (these override anything above):"); fixes.forEach((x) => out.push("- " + clip(x.text, 120))); }
   return out;
 }
 const START_LINE = "(Start the scene now with your first line.)";
@@ -98,7 +101,15 @@ const clip = (s, n) => String(s == null ? "" : s).slice(0, n);
 
 /* ---------- data kept on this device ---------- */
 const K = { store: "hitokoto-data", settings: "hitokoto-settings", key: "hitokoto-api-key", talk: "hitokoto-talk" };
-const store = Object.assign({ profile: {}, stats: { days: [], convs: 0, scenes: [] }, mistakes: {}, usage: {}, bank: {}, course: null, people: {}, scenes: {}, level: { n: 2, up: 0 } }, lsGet(K.store) || {});
+const K0 = { v1copy: "hitokoto-data-v1", beforeImport: "hitokoto-data-before-import" };
+// Load, bringing older data up to date. The untouched old data is kept once under its own key, so a bad migration can be undone.
+const store = (() => {
+  const raw = lsGet(K.store);
+  if (raw && !raw.v && !lsGet(K0.v1copy)) lsSet(K0.v1copy, raw);
+  const d = migrate(raw);
+  if (!raw || raw.v !== d.v) lsSet(K.store, d);
+  return d;
+})();
 const settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus" }, lsGet(K.settings) || {});
 let apiKey = (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })();
 const save = () => lsSet(K.store, store);
@@ -114,11 +125,21 @@ function streak() {
   let n = 0; while (set.has(dayStr(d))) { n++; d.setDate(d.getDate() - 1); }
   return n;
 }
-const allMistakes = () => Object.values(store.mistakes);
+// Every sentence the learner practises is one phrase record; these are the views onto that one collection.
+const allPhrases = () => Object.values(store.phrases);
+const phraseById = (id) => store.phrases[id];
+const withErr = () => allPhrases().filter((p) => p.err);                    // the mistake notebook
+const openErr = () => withErr().filter((p) => !p.mastered);
+const ownPhrases = () => allPhrases().filter((p) => p.src !== "mistake");   // sentences prepared for the learner
+const openOwn = () => ownPhrases().filter((p) => !p.mastered);
+const stepIndex = (id) => courseSteps().findIndex((x) => x.id === id);
+function addFact(text, src) {
+  text = clip(text, 120).trim();
+  if (!text || store.profile.facts.some((f) => f.text === text)) return;
+  store.profile.facts = [...store.profile.facts, { id: "f" + Date.now().toString(36), text, src, at: Date.now() }].slice(-60);
+}
 // "bank" = the learner's own sentences (things they would really say about their life), practised like mistakes.
-const allBank = () => Object.values(store.bank);
-const openBank = () => allBank().filter((b) => !b.mastered);
-const itemById = (id) => store.mistakes[id] || store.bank[id];
+
 
 /* ---------- level: how hard the partner talks, adjusted after every conversation ---------- */
 const LEVELS = {
@@ -140,14 +161,14 @@ function updateLevel(turns, mistakes, japanese, hints) {
   store.level = { n, up };
   return { from, to: n, almost: n === from && up === 1 };
 }
-const openMistakes = () => allMistakes().filter((m) => !m.mastered);
+
 function renderStats() {
-  const all = allMistakes();
+  const all = withErr();
   $("#st-streak").textContent = streak();
   $("#st-convs").textContent = store.stats.convs || 0;
   $("#st-done").textContent = all.filter((m) => m.mastered).length;
   $("#st-done-lbl").textContent = "克服 / " + all.length;
-  const n = openMistakes().length, pip = $("#retry-pip");
+  const n = openErr().length, pip = $("#retry-pip");
   pip.hidden = n === 0; pip.textContent = n;
 }
 
@@ -245,23 +266,26 @@ function persistTalk() {
   lsSet(K.talk, { cat: talk.cat, kind: talk.kind, stepId: talk.stepId, sceneId: talk.sceneId, personId: talk.personId, partner: talk.partner, hintCount: talk.hintCount,
     system: talk.system, msgs: talk.msgs, items: talk.items, targets: talk.targets, scene: talk.scene, goal: talk.goal, done: talk.done });
 }
-const byOldestTry = (a, b) => (a.tryAt || 0) - (b.tryAt || 0) || (b.count || 1) - (a.count || 1);
-// What the partner should get the learner to say: past mistakes, plus the learner's own sentences.
+const errCount = (p) => (p.err ? p.err.count : 0);
+const byOldestTry = (a, b) => (a.tryAt || 0) - (b.tryAt || 0) || errCount(b) - errCount(a);
+// What the partner should get the learner to say: sentences for this step or scene, plus ones they got wrong before.
 function pickTargets({ step, scene }) {
+  const pick = (list, n, taken) => list.filter((p) => !taken.has(p.id)).sort(byOldestTry).slice(0, n);
   if (step || scene) {
-    const own = openBank().filter((b) => (scene ? b.scene === scene.id : b.step === step.i && !b.scene)).sort(byOldestTry).slice(0, 4);
-    return [...own, ...openMistakes().sort(byOldestTry).slice(0, 1)];
+    const own = pick(openOwn().filter((p) => (scene ? p.sceneId === scene.id : p.stepId === step.id)), 4, new Set());
+    return [...own, ...pick(openErr(), 1, new Set(own.map((p) => p.id)))];
   }
-  return [...openMistakes().sort(byOldestTry).slice(0, 3), ...openBank().filter((b) => b.seen).sort(byOldestTry).slice(0, 2)];
+  const errs = pick(openErr(), 3, new Set());
+  return [...errs, ...pick(openOwn().filter((p) => p.seen), 2, new Set(errs.map((p) => p.id)))];
 }
 function rulesFor({ cat, step, person, scene: mine }, targets) {
   const about = profileLines(store.profile);
-  const recent = (store.stats.scenes || []).slice(-4);
+  const recent = (store.stats.recentScenes || []).slice(-4);
   let scene;
   const fixed = step || mine;
   if (fixed) scene = `Scene to play (fixed${mine ? ", a real situation from the learner's own life that they asked to rehearse" : ", part of the learner's course"}):
 ${clip(fixed.situation, 600)}${mine && mine.kind === "past" ? "\nThe learner struggled in this situation in real life. Play it realistically but patiently, so that this time they can get through it." : ""}
-The learner's goal in this scene: ${clip(fixed.goal, 80)}. Use that as goal_ja. Give your character a first name.`;
+The learner's goal in this scene: ${clip(fixed.goal, 80)}. Use that as goal_ja. ${fixed.partner ? `Your character is ${clip(fixed.partner.name, 40)} (${clip(fixed.partner.ja, 60)}), the same as last time.` : "Give your character a first name."}`;
   else if (person) scene = `You are ${clip(person.name, 40)} (${clip(person.ja, 80)}). You and the learner have talked before. What you remember from your earlier meetings:
 ${(person.memory || []).map((m) => "- " + clip(m, 160)).join("\n") || "- (little so far)"}
 Play your NEXT meeting with them: a new moment in the same relationship, some time later. Greet them as someone you know, and bring up one remembered thing naturally in your first lines. Keep your name and who you are exactly as given.`;
@@ -276,7 +300,7 @@ How to use these facts: a beginner learns fastest by talking about their own lif
 ${scene}
 ${targets.length ? `
 The learner is practising these sentences (their own sentences, or ones they got wrong before). Do not say them, mention them or teach them. Steer the conversation with your questions so that the learner naturally needs to say something like each one:
-${targets.map((m) => `- "${clip(m.correct, 120)}" (${clip(m.ja, 80)})`).join("\n")}
+${targets.map((m) => `- "${clip(m.en, 120)}" (${clip(m.ja, 80)})`).join("\n")}
 ` : ""}
 How to talk (difficulty level ${levelNow()} of 5):
 - ${LEVELS[levelNow()].en}
@@ -298,7 +322,7 @@ function startTalk(opts) {
   targets.forEach((m) => { m.tryAt = now; });
   save(); lsDel(K.talk);
   talk = { cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free", stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
-    partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : null, hintCount: 0,
+    partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : ((opts.step || opts.scene || {}).partner || null), hintCount: 0,
     phase: "chat", system: rulesFor(opts, targets), msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id),
     scene: "", goal: "", done: false, busy: false, err: "", draft: "", hintsOpen: false, review: null };
   renderTalk(); window.scrollTo({ top: 0 }); ask();
@@ -326,12 +350,13 @@ async function prepareScene(sc) {
     const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: ScenePrepSchema, effort: "medium", maxTokens: 8000 });
     const now = Date.now();
     Object.assign(sc, { title: clip(data.title_ja, 40) || sc.title, goal: clip(data.goal_ja, 60), situation: clip(data.situation_en, 600), ready: true });
-    allBank().filter((b) => b.scene === sc.id && !b.seen).forEach((b) => { delete store.bank[b.id]; });
-    const have = new Set(allBank().map((b) => norm(b.correct)));
+    allPhrases().filter((p) => p.sceneId === sc.id && !p.seen && !p.err).forEach((p) => { delete store.phrases[p.id]; });
+    const have = new Set(allPhrases().map((p) => norm(p.en)));
     (data.sentences || []).slice(0, 6).forEach((x, i) => {
       const en = clip(x.en, 200).trim(); if (!en || have.has(norm(en))) return;
       have.add(norm(en));
-      store.bank["b" + now.toString(36) + "s" + i] = { id: "b" + now.toString(36) + "s" + i, correct: en, ja: clip(x.ja, 200), step: -1, scene: sc.id, seen: false, ok: 0, mastered: false, at: now };
+      const id = "p" + now.toString(36) + "c" + i;
+      store.phrases[id] = { id, en, ja: clip(x.ja, 200), src: "scene", sceneId: sc.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now };
     });
     sceneUi.open = sc.id; save();
   } catch (e) { sceneUi.err = "場面を準備できませんでした。" + errCopy(e); }
@@ -351,12 +376,12 @@ function scenesSection() {
   const sec = el("div", { class: "stack", style: "gap:10px" }, el("h2", null, "自分の場面"),
     el("p", { class: "tip" }, "過去に困った場面や、これから必要になる場面を登録すると、その場面の練習と、そこで言う文を用意します。いくつでも登録できます。"));
   list.forEach((sc) => {
-    const own = allBank().filter((b) => b.scene === sc.id), open = sceneUi.open === sc.id, busy = sceneUi.busyId === sc.id;
+    const own = ownPhrases().filter((p) => p.sceneId === sc.id), open = sceneUi.open === sc.id, busy = sceneUi.busyId === sc.id;
     let armed = false;
     const del = el("button", { class: "btn ghost small", onclick: () => {
       if (!armed) { armed = true; del.textContent = "本当に消す"; return; }
-      allBank().filter((b) => b.scene === sc.id && !b.mastered).forEach((b) => { delete store.bank[b.id]; });
-      delete store.scenes[sc.id]; save(); renderAll();
+      removeScene(store, sc.id); save(); renderAll();
+
     } }, "消す");
     const card = el("div", { class: "card person" },
       el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" },
@@ -397,11 +422,11 @@ async function fixSentence(b) {
 - en: the corrected first-person sentence, plain natural spoken English, at most 12 words, serving the same purpose in conversation as the original.
 - ja: its natural Japanese meaning.
 - fact_ja: the underlying fact or preference about the learner, as one short Japanese phrase that would stop the same mistake in future sentences (for example 「出身は東京と言う（横浜は3歳までで、出身としては言わない）」).`,
-      messages: [{ role: "user", content: `Sentence: ${b.correct}\nMeaning: ${b.ja}\nWhat is wrong (learner's words): ${note}\n\nProfile:\n${profileLines(store.profile).join("\n") || "- (empty)"}` }] });
+      messages: [{ role: "user", content: `Sentence: ${b.en}\nMeaning: ${b.ja}\nWhat is wrong (learner's words): ${note}\n\nProfile:\n${profileLines(store.profile).join("\n") || "- (empty)"}` }] });
     const en = clip(data.en, 200).trim(); if (!en) throw { code: "bad_output" };
-    Object.assign(b, { correct: en, ja: clip(data.ja, 200), seen: false, ok: 0, mastered: false, quizAt: 0 });
+    Object.assign(b, { en, ja: clip(data.ja, 200), seen: false, ok: 0, mastered: false, quizAt: 0 });
     const fact = clip(data.fact_ja, 120).trim();
-    if (fact && !(store.profile.learned || []).includes(fact)) store.profile.learned = [...(store.profile.learned || []), fact].slice(-40);
+    addFact(data.fact_ja, "fix");
     save(); fixUi.id = "";
   } catch (e) { fixUi.err = "直せませんでした。" + errCopy(e); }
   fixUi.busy = false; renderAll();
@@ -409,7 +434,7 @@ async function fixSentence(b) {
 function ownList(own) {
   return el("div", { class: "own-list" }, own.map((b) => {
     const row = el("div", { class: "own" },
-      el("div", { class: "correct", lang: "en" }, el("span", null, b.correct), spk(b.correct),
+      el("div", { class: "correct", lang: "en" }, el("span", null, b.en), spk(b.en),
         el("button", { class: "spk", onclick: () => { fixUi.id = fixUi.id === b.id ? "" : b.id; fixUi.err = ""; renderTalk(); } }, fixUi.id === b.id ? "とじる" : "直す")),
       el("div", { class: "tip" }, b.ja));
     if (fixUi.id === b.id) row.append(el("div", { class: "field", style: "margin-top:6px" },
@@ -417,7 +442,7 @@ function ownList(own) {
         el("textarea", { id: "fix-note", rows: "2", maxlength: "300", placeholder: "例：横浜は3歳までなので、出身は東京と言う" })),
       el("div", { class: "row", style: "margin-top:6px" },
         el("button", { class: "btn primary small", disabled: fixUi.busy || !apiKey ? true : null, onclick: () => fixSentence(b) }, fixUi.busy ? "直しています…" : "この文を直す"),
-        el("button", { class: "btn small", disabled: fixUi.busy ? true : null, onclick: () => { delete store.bank[b.id]; save(); fixUi.id = ""; renderAll(); } }, "この文は使わない")),
+        el("button", { class: "btn small", disabled: fixUi.busy ? true : null, onclick: () => { if (b.err) { b.src = "mistake"; delete b.stepId; delete b.sceneId; } else delete store.phrases[b.id]; save(); fixUi.id = ""; renderAll(); } }, "この文は使わない")),
       fixUi.err ? el("div", { class: "err", role: "alert" }, fixUi.err) : null);
     return row;
   }));
@@ -444,25 +469,23 @@ sentences: exactly 4 per step (40 in total), each tagged with its step number (0
 - ja: the natural Japanese meaning.
 - Keep any existing sentence the user lists when it still fits, with the same English wording.
 - Read the profile the way a person would talk about themselves, not as form answers to translate one by one. "I'm from ..." names the place they grew up in or call home, never a birthplace they left as a small child; a place they lived only briefly belongs in "I lived in ... when I was a child", if anywhere. When facts seem to conflict, the learner's own notes and the facts they added later win.`;
-  const user = `Profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${allBank().filter((b) => !b.scene).map((b) => "- " + b.correct).join("\n") || "- (none)"}`;
+  const user = `Profile:\n${profileLines(store.profile).join("\n") || "- (empty)"}\n\nExisting sentences:\n${ownPhrases().filter((p) => p.src === "course").map((p) => "- " + p.en).join("\n") || "- (none)"}`;
   try {
     const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
     const now = Date.now();
-    const steps = (data.course || []).slice(0, 12).map((c, i) => ({ id: "s" + now.toString(36) + i, i, title: clip(c.title_ja, 40), goal: clip(c.goal_ja, 60), situation: clip(c.situation_en, 500), passed: false, tries: 0 }));
+    const steps = (data.course || []).slice(0, 12).map((c, i) => ({ id: "s" + now.toString(36) + i, title: clip(c.title_ja, 40), goal: clip(c.goal_ja, 60), situation: clip(c.situation_en, 500), passed: false, tries: 0 }));
     if (!steps.length) throw { code: "bad_output" };
-    const sceneItems = allBank().filter((b) => b.scene);
-    const old = new Map(allBank().filter((b) => !b.scene).map((b) => [norm(b.correct), b]));
-    const bank = {};
+    // Course sentences are re-attached by wording, so practice already done carries over to the new course.
+    const old = new Map(ownPhrases().filter((p) => p.src === "course").map((p) => [norm(p.en), p]));
+    const taken = new Set(allPhrases().filter((p) => p.src !== "course").map((p) => norm(p.en)));
     (data.sentences || []).slice(0, 60).forEach((x, i) => {
-      const en = clip(x.en, 200).trim(); if (!en || bank["k" + norm(en)]) return;
-      const prev = old.get(norm(en)), step = Math.min(steps.length - 1, Math.max(0, Math.round(Number(x.step) || 0)));
-      const b = prev ? { ...prev, step, ja: clip(x.ja, 200) } : { id: "b" + now.toString(36) + i, correct: en, ja: clip(x.ja, 200), step, seen: false, ok: 0, mastered: false, at: now };
-      bank["k" + norm(en)] = b; old.delete(norm(en));
+      const en = clip(x.en, 200).trim(), key = norm(en); if (!en || taken.has(key)) return;
+      taken.add(key);
+      const step = steps[Math.min(steps.length - 1, Math.max(0, Math.round(Number(x.step) || 0)))], prev = old.get(key);
+      if (prev) { prev.stepId = step.id; prev.ja = clip(x.ja, 200); old.delete(key); }
+      else { const id = "p" + now.toString(36) + "k" + i; store.phrases[id] = { id, en, ja: clip(x.ja, 200), src: "course", stepId: step.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now }; }
     });
-    store.bank = {};
-    Object.values(bank).forEach((b) => { store.bank[b.id] = b; });
-    sceneItems.forEach((b) => { store.bank[b.id] = b; });
-    old.forEach((b) => { if (b.seen || b.mastered) store.bank[b.id] = { ...b, step: -1 }; });   // keep what was already practised
+    old.forEach((p) => { if (p.seen || p.mastered || p.err) delete p.stepId; else delete store.phrases[p.id]; });   // not in the new course: keep only what was practised
     store.course = { made: now, steps };
     planUi.sel = null; save();
   } catch (e) { planUi.err = "作れませんでした。" + errCopy(e); }
@@ -480,7 +503,7 @@ async function ask() {
     if (!talk.scene && data.scene_ja) {
       talk.scene = clip(data.scene_ja, 200); talk.goal = clip(data.goal_ja, 60);
       if (!talk.partner && data.partner_name) talk.partner = { name: clip(data.partner_name, 40), ja: clip(data.partner_ja, 60) };
-      store.stats.scenes = [...(store.stats.scenes || []), talk.scene].slice(-5); save();
+      store.stats.recentScenes = [...store.stats.recentScenes, talk.scene].slice(-5); save();
     }
     if (data.goal_done) talk.done = true;
     talk.items.push({ who: "ai", en: clip(data.reply_en, 400), ja: clip(data.reply_ja, 400),
@@ -522,7 +545,7 @@ async function finishTalk() {
   micStop(); talk.ctl && talk.ctl.abort();
   talk.phase = "reviewing"; talk.err = ""; renderTalk();
   const sent = talk;
-  const targets = talk.targets.map(itemById).filter(Boolean);
+  const targets = talk.targets.map(phraseById).filter(Boolean);
   const lines = talk.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
   const system = `You are a kind English teacher reviewing a finished practice conversation for a Japanese adult who is an absolute beginner at speaking. Your review is saved to the learner's mistake notebook, so each entry must be something they can re-read and practice saying.
 The learner spoke through speech recognition: ignore capitalization, punctuation and spelling completely, because they did not type them. If a word looks like a mishearing of what they clearly meant (a wrong word that sounds similar), report it with category "発音".
@@ -551,7 +574,7 @@ Transcript (P = partner, L = learner):
 ${lines}
 ${targets.length ? `
 Sentences the learner is practising, which the partner tried to bring up:
-${targets.map((m, i) => `[${i}] "${clip(m.correct, 120)}" (${clip(m.ja, 80)})`).join("\n")}` : ""}`;
+${targets.map((m, i) => `[${i}] "${clip(m.en, 120)}" (${clip(m.ja, 80)})`).join("\n")}` : ""}`;
   try {
     const { data } = await ai({ model: settings.reviewModel, system, messages: [{ role: "user", content: user }], schema: ReviewSchema, effort: "medium", maxTokens: 16000 });
     if (talk !== sent) return;
@@ -568,35 +591,37 @@ ${targets.map((m, i) => `[${i}] "${clip(m.correct, 120)}" (${clip(m.ja, 80)})`).
 }
 function applyReview(data, targets) {
   const now = Date.now(), out = { summary: clip(data.summary_ja, 200), good: [], ids: [], retries: [], facts: [] };
-  const have = new Set(store.profile.learned || []);
+  const have = new Set(store.profile.facts.map((f) => f.text));
   out.facts = (data.new_facts_ja || []).slice(0, 3).map((f) => clip(f, 120).trim()).filter((f) => f && !have.has(f));
   out.good = (data.good_ja || []).slice(0, 2).map((g) => clip(g, 120)).filter(Boolean);
   const touched = new Set();
   (data.mistakes || []).slice(0, 8).forEach((x, i) => {
     const correct = clip(x.correct, 200).trim(); if (!correct) return;
     const cat = CATS.includes(x.category) ? x.category : "不自然な言い方";
-    let m = allMistakes().find((o) => norm(o.correct) === norm(correct));
-    if (m) { m.count = (m.count || 1) + 1; m.said = clip(x.said, 300); m.reason = clip(x.reason_ja, 120) || m.reason; m.at = now; m.ok = 0; m.mastered = false; }
+    const err = { said: clip(x.said, 300), reason: clip(x.reason_ja, 120), cat, at: now, context: clip(talk.scene, 120) };
+    let m = allPhrases().find((o) => norm(o.en) === norm(correct));     // one record per sentence, whatever its origin
+    if (m) { m.err = { ...err, reason: err.reason || (m.err ? m.err.reason : ""), count: errCount(m) + 1, first: m.err ? m.err.first : now }; m.seen = true; m.ok = 0; m.mastered = false; }
     else {
-      m = { id: "m" + now.toString(36) + i, said: clip(x.said, 300), correct, ja: clip(x.ja, 200), reason: clip(x.reason_ja, 120), cat,
-        scene: clip(talk.scene, 120), at: now, first: now, count: 1, ok: 0, mastered: false };
-      store.mistakes[m.id] = m;
+      m = { id: "p" + now.toString(36) + "m" + i, en: correct, ja: clip(x.ja, 200), src: "mistake", err: { ...err, count: 1, first: now }, seen: true, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now };
+      store.phrases[m.id] = m;
     }
     touched.add(m.id); out.ids.push(m.id);
   });
   (data.retries || []).forEach((r) => {
     const m = targets[Number(r.index)]; if (!m || touched.has(m.id)) return;
-    if (store.bank[m.id] && r.status !== "not_used") m.seen = true;
+    if (r.status !== "not_used") m.seen = true;
     if (r.status === "ok") { m.ok = (m.ok || 0) + 1; if (m.ok >= 2) m.mastered = true; out.retries.push({ id: m.id, ok: true }); }
-    else if (r.status === "again") { m.ok = 0; m.count = (m.count || 1) + 1; m.at = now; out.retries.push({ id: m.id, ok: false }); }
+    else if (r.status === "again") { m.ok = 0; if (m.err) { m.err.count += 1; m.err.at = now; } out.retries.push({ id: m.id, ok: false }); }
   });
   // the course step, if this was one
   const step = courseSteps().find((x) => x.id === talk.stepId);
   if (step) { step.tries = (step.tries || 0) + 1; if (talk.done) step.passed = true; out.step = { title: step.title, passed: step.passed }; planUi.sel = null; }
   const mine = store.scenes[talk.sceneId];
   if (mine) { mine.tries = (mine.tries || 0) + 1; if (talk.done) mine.passed = true; out.scene = { title: mine.title, passed: talk.done }; }
-  // remember the partner, so the relationship can continue
-  if (talk.partner && talk.partner.name) {
+  // The partner. A course step or a registered scene keeps its own character; only free conversations add someone to meet again.
+  const owner = step || mine;
+  if (owner) { if (!owner.partner && talk.partner && talk.partner.name) owner.partner = { name: talk.partner.name, ja: talk.partner.ja }; }
+  else if (talk.partner && talk.partner.name) {
     const id = talk.personId || "p" + now.toString(36), prev = store.people[id] || {};
     store.people[id] = { id, name: talk.partner.name, ja: talk.partner.ja, memory: [...(prev.memory || []), ...(data.partner_memory_en || []).slice(0, 4).map((x) => clip(x, 160))].slice(-10),
       last: clip(data.recap_ja, 160), meets: (prev.meets || 0) + 1, at: now };
@@ -613,20 +638,21 @@ function applyReview(data, targets) {
 /* ---------- rendering: talk ---------- */
 function mistakeCard(m, opts = {}) {
   const top = el("div", { class: "entry-top" },
-    el("span", { class: "row", style: "gap:6px" }, el("span", { class: "tag" }, m.cat),
-      (m.count || 1) > 1 ? el("span", { class: "tag" }, "×" + m.count) : null,
+    el("span", { class: "row", style: "gap:6px" }, el("span", { class: "tag" }, m.err.cat),
+      m.err.count > 1 ? el("span", { class: "tag" }, "×" + m.err.count) : null,
       m.mastered ? el("span", { class: "tag done" }, "克服") : (m.ok ? el("span", { class: "tag done" }, "あと1回で克服") : null)),
-    el("span", null, shortDate(m.at)));
+    el("span", null, shortDate(m.err.at)));
   const card = el("div", { class: "entry" }, top,
-    el("div", { class: "said" }, m.said || "（言えなかった）"),
-    el("div", { class: "correct", lang: "en" }, el("span", null, m.correct), spk(m.correct)),
+    el("div", { class: "said" }, m.err.said || "（言えなかった）"),
+    el("div", { class: "correct", lang: "en" }, el("span", null, m.en), spk(m.en)),
     el("div", { class: "meaning" }, m.ja),
-    m.reason ? el("div", { class: "reason" }, m.reason) : null);
+    m.err.reason ? el("div", { class: "reason" }, m.err.reason) : null);
   if (opts.removable) {
     let armed = false;
     const b = el("button", { class: "btn ghost small", style: "align-self:flex-end", onclick: () => {
       if (!armed) { armed = true; b.textContent = "本当に消す"; return; }
-      delete store.mistakes[m.id]; save(); renderAll();
+      if (m.src === "mistake") delete store.phrases[m.id]; else delete m.err;   // a prepared sentence stays; only its mistake record goes
+      save(); renderAll();
     } }, "消す");
     card.append(b);
   }
@@ -635,14 +661,14 @@ function mistakeCard(m, opts = {}) {
 function profileCard() {
   const p = store.profile, filled = profileFilled(p);
   if (filled && !editProfile) {
-    const n = PROFILE_ITEMS.filter((f) => p[f.k]).length;
+    const n = PROFILE_ITEMS.filter((f) => p.fields[f.k]).length;
     return el("div", { class: "card" },
       el("div", { class: "row", style: "justify-content:space-between" }, el("h3", null, "あなたのこと（" + n + " / " + PROFILE_ITEMS.length + " 項目）"),
         el("button", { class: "btn ghost small", onclick: () => { editProfile = true; renderTalk(); } }, "見る・変える")),
       el("p", { class: "tip" }, "AIはこの内容から毎回1〜2個を選んで、あなたが自分のことを英語で話す場面を作ります。項目が多いほど、話題が広がります。"),
-      PROFILE_ITEMS.filter((f) => p[f.k]).slice(0, 4).map((f) => el("div", { class: "me-line" }, el("span", null, f.label), p[f.k])),
+      PROFILE_ITEMS.filter((f) => p.fields[f.k]).slice(0, 4).map((f) => el("div", { class: "me-line" }, el("span", null, f.label), p.fields[f.k])),
       n > 4 ? el("div", { class: "tip" }, "ほか " + (n - 4) + " 項目") : null,
-      (p.learned || []).length ? el("div", { class: "tip" }, "会話から追加：" + p.learned.length + " 件") : null);
+      p.facts.length ? el("div", { class: "tip" }, "会話や訂正から追加：" + p.facts.length + " 件") : null);
   }
   const card = el("div", { class: "card" },
     el("h2", null, "あなたのことを教えてください"),
@@ -650,16 +676,16 @@ function profileCard() {
   PROFILE.forEach((sec) => {
     card.append(el("h3", null, sec.sec));
     sec.items.forEach((f) => card.append(el("div", { class: "field" }, el("label", { for: "pf-" + f.k }, f.label),
-      el("input", { id: "pf-" + f.k, type: "text", maxlength: String(f.max || 160), placeholder: f.ph, value: p[f.k] || "", autocomplete: "off" }))));
+      el("input", { id: "pf-" + f.k, type: "text", maxlength: String(f.max || 160), placeholder: f.ph, value: p.fields[f.k] || "", autocomplete: "off" }))));
   });
-  if ((p.learned || []).length) {
-    card.append(el("h3", null, "会話から追加されたこと"));
-    p.learned.forEach((x) => card.append(el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("span", { class: "me-line" }, x),
-      el("button", { class: "btn ghost small", "aria-label": "消す", onclick: () => { p.learned = p.learned.filter((y) => y !== x); save(); renderTalk(); } }, "消す"))));
+  if (p.facts.length) {
+    card.append(el("h3", null, "会話や訂正から追加されたこと"));
+    p.facts.forEach((x) => card.append(el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("span", { class: "me-line" }, el("span", null, x.src === "fix" ? "訂正" : "会話"), x.text),
+      el("button", { class: "btn ghost small", "aria-label": "消す", onclick: () => { p.facts = p.facts.filter((y) => y.id !== x.id); save(); renderTalk(); } }, "消す"))));
   }
   card.append(el("div", { class: "row" },
     el("button", { class: "btn primary wide", onclick: () => {
-      PROFILE_ITEMS.forEach((f) => { const v = $("#pf-" + f.k).value.trim(); if (v) p[f.k] = v; else delete p[f.k]; });
+      PROFILE_ITEMS.forEach((f) => { const v = $("#pf-" + f.k).value.trim(); if (v) p.fields[f.k] = v; else delete p.fields[f.k]; });
       save(); editProfile = false; renderTalk(); window.scrollTo({ top: 0 });
     } }, "保存する"),
     filled ? el("button", { class: "btn wide", onclick: () => { editProfile = false; renderTalk(); window.scrollTo({ top: 0 }); } }, "やめる") : null));
@@ -676,13 +702,13 @@ function courseCard() {
   }
   const passed = steps.filter((x) => x.passed).length;
   const cur = steps.find((x) => x.id === planUi.sel) || steps.find((x) => !x.passed) || steps[steps.length - 1];
-  const own = allBank().filter((b) => b.step === cur.i);
+  const own = ownPhrases().filter((p) => p.stepId === cur.id), curNo = steps.indexOf(cur) + 1;
   const card = el("div", { class: "card" },
     el("div", { class: "row", style: "justify-content:space-between" }, el("h3", null, "あなたのコース　" + passed + " / " + steps.length),
       el("button", { class: "btn ghost small", onclick: () => { planUi.open = !planUi.open; renderTalk(); } }, planUi.open ? "とじる" : "すべてのステップ")),
     planUi.open ? el("div", { class: "steps-list" }, steps.map((x) => el("button", { class: "step" + (x.id === cur.id ? " cur" : ""), onclick: () => { planUi.sel = x.id; planUi.open = false; renderTalk(); } },
-      el("span", { class: "step-n" + (x.passed ? " done" : "") }, x.passed ? "✓" : String(x.i + 1)), el("span", null, x.title)))) : null,
-    el("div", null, el("div", { class: "tip" }, "ステップ " + (cur.i + 1) + (cur.passed ? "（達成済み）" : "")), el("h2", null, cur.title), el("div", { class: "goal-line" }, "目標：" + cur.goal)));
+      el("span", { class: "step-n" + (x.passed ? " done" : "") }, x.passed ? "✓" : String(steps.indexOf(x) + 1)), el("span", null, x.title)))) : null,
+    el("div", null, el("div", { class: "tip" }, "ステップ " + curNo + (cur.passed ? "（達成済み）" : "")), el("h2", null, cur.title), el("div", { class: "goal-line" }, "目標：" + cur.goal)));
   if (own.length) card.append(el("h3", null, "このステップで使う、あなたの文（先に聞いて、まねしてみよう）"),
     ownList(own));
   card.append(el("button", { class: "btn primary", disabled: apiKey ? null : true, onclick: () => startTalk({ step: cur }) }, "このステップを話す"));
@@ -788,14 +814,14 @@ function renderReview(root) {
   if (notesLine.length) root.append(el("div", { class: "insight" }, notesLine.map((t) => el("div", null, t))));
   if (r.good.length) root.append(el("div", { class: "good-list" }, el("h3", null, "よかったところ"), r.good.map((g) => el("div", null, g))));
   if (r.retries.length) root.append(el("div", { class: "card" }, el("h3", null, "練習中の文を、会話で使えたか"),
-    r.retries.map((x) => { const m = itemById(x.id); if (!m) return null;
-      return el("div", { class: "me-line" }, el("span", null, x.ok ? (m.mastered ? "身についた" : "言えた") : "もう一度"), m.correct); })));
+    r.retries.map((x) => { const m = phraseById(x.id); if (!m) return null;
+      return el("div", { class: "me-line" }, el("span", null, x.ok ? (m.mastered ? "身についた" : "言えた") : "もう一度"), m.en); })));
   if (r.facts && r.facts.length) root.append(el("div", { class: "card" }, el("h3", null, "会話から分かったあなたのこと"),
     el("p", { class: "tip" }, "追加すると、次からの会話の話題になります。"),
     r.facts.map((f) => el("div", { class: "row", style: "justify-content:space-between;flex-wrap:nowrap" }, el("span", { class: "me-line" }, f),
-      (store.profile.learned || []).includes(f) ? el("span", { class: "tag done" }, "追加済み")
-        : el("button", { class: "btn small", onclick: () => { store.profile.learned = [...(store.profile.learned || []), f].slice(-40); save(); renderTalk(); } }, "追加")))));
-  const ms = r.ids.map((id) => store.mistakes[id]).filter(Boolean);
+      store.profile.facts.some((x) => x.text === f) ? el("span", { class: "tag done" }, "追加済み")
+        : el("button", { class: "btn small", onclick: () => { addFact(f, "talk"); save(); renderTalk(); } }, "追加")))));
+  const ms = r.ids.map((id) => store.phrases[id]).filter(Boolean);
   root.append(el("h3", null, ms.length ? "今回の間違い " + ms.length + "件（ノートに記録しました）" : "今回の間違い"));
   if (ms.length) ms.forEach((m) => root.append(mistakeCard(m)));
   else root.append(el("div", { class: "notice" }, "直すところは見つかりませんでした。この調子です。"));
@@ -820,13 +846,13 @@ function renderTalk() {
 const notes = { cat: null, sort: "new" };
 function renderNotes() {
   const root = $("#view-notes"); root.replaceChildren();
-  const all = allMistakes();
+  const all = withErr();
   root.append(el("h2", null, "まちがいノート"));
   if (!all.length) {
     root.append(el("div", { class: "notice" }, "まだ記録がありません。会話をして「会話を終えてふり返る」を押すと、あなたの文・正しい言い方・理由がここにたまっていきます。"));
     return;
   }
-  const counts = CATS.map((c) => ({ c, n: all.filter((m) => m.cat === c).reduce((s, m) => s + (m.count || 1), 0) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  const counts = CATS.map((c) => ({ c, n: all.filter((m) => m.err.cat === c).reduce((s, m) => s + m.err.count, 0) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
   const max = counts[0].n;
   const chart = el("div", { class: "card" }, el("h3", null, "苦手の傾向（間違えた回数・タップでしぼりこみ）"));
   const bars = el("div", { class: "bars" });
@@ -839,8 +865,8 @@ function renderNotes() {
   chart.append(el("div", { class: "insight" }, el("b", null, (notes.cat ? "" : "いちばん多いのは") + "「" + focus + "」" + (notes.cat ? "" : "です") + "　"), CAT_TIPS[focus] || ""));
   root.append(chart);
 
-  const list = all.filter((m) => !notes.cat || m.cat === notes.cat);
-  list.sort(notes.sort === "new" ? (a, b) => b.at - a.at : (a, b) => (b.count || 1) - (a.count || 1) || b.at - a.at);
+  const list = all.filter((m) => !notes.cat || m.err.cat === notes.cat);
+  list.sort(notes.sort === "new" ? (a, b) => b.err.at - a.err.at : (a, b) => b.err.count - a.err.count || b.err.at - a.err.at);
   root.append(el("div", { class: "row", style: "justify-content:space-between" },
     el("h3", null, (notes.cat ? "「" + notes.cat + "」 " : "すべて ") + list.length + "件"),
     el("span", { class: "row", style: "gap:6px" },
@@ -852,9 +878,10 @@ function renderNotes() {
 /* ---------- rendering: say-it-again quiz ---------- */
 let quiz = null; // {id, answer, result:{ok,note}|null, busy, gaveUp, err}
 let quizMode = "";   // "mistake" | "bank"
-const quizPool = () => (quizMode === "bank" ? openBank() : openMistakes());
+const quizPool = () => (quizMode === "bank" ? openOwn() : openErr());
 function nextQuiz(skipId) {
-  const order = (a, b) => (a.quizAt || 0) - (b.quizAt || 0) || (a.step == null ? 0 : (a.step < 0 ? 99 : a.step) - (b.step < 0 ? 99 : b.step)) || (b.count || 1) - (a.count || 1);
+  const pos = (p) => { const i = p.stepId ? stepIndex(p.stepId) : -1; return i < 0 ? 99 : i; };
+  const order = (a, b) => (a.quizAt || 0) - (b.quizAt || 0) || pos(a) - pos(b) || errCount(b) - errCount(a);
   const q = quizPool().filter((m) => m.id !== skipId).sort(order);
   const m = q[0] || quizPool()[0];
   quiz = m ? { id: m.id, answer: "", result: null, busy: false, gaveUp: false, err: "" } : null;
@@ -865,15 +892,15 @@ function settleQuiz(m, ok, note) {
   markDay(); save();
   quiz.result = { ok, note }; quiz.busy = false;
   renderRetry(); renderStats();
-  if (!ok) say(m.correct);
+  if (!ok) say(m.en);
 }
 async function checkQuiz() {
-  const m = quiz && itemById(quiz.id); if (!m || quiz.busy) return;
+  const m = quiz && phraseById(quiz.id); if (!m || quiz.busy) return;
   micStop();
   const ans = clip(($("#quiz-input") ? $("#quiz-input").value : quiz.answer).trim(), 300);
   if (!ans) return;
   quiz.answer = ans; quiz.err = "";
-  if (norm(ans) === norm(m.correct)) return settleQuiz(m, true, "お手本どおりに言えました。");
+  if (norm(ans) === norm(m.en)) return settleQuiz(m, true, "お手本どおりに言えました。");
   quiz.busy = true; renderRetry();
   const q = quiz;
   try {
@@ -881,7 +908,7 @@ async function checkQuiz() {
       system: `A Japanese beginner is practising saying an English sentence from memory, inside a practice app. They speak through speech recognition, so ignore spelling, capitalization and punctuation.
 Decide whether the learner's answer is correct English that conveys the meaning. Other correct wordings count as correct.
 note_ja: one short, kind sentence in Japanese (at most 40 characters): praise if ok, otherwise the one point to fix.`,
-      messages: [{ role: "user", content: `Meaning (Japanese): ${clip(m.ja, 200)}\nModel answer: ${clip(m.correct, 200)}\nLearner's answer now: ${ans}` }] });
+      messages: [{ role: "user", content: `Meaning (Japanese): ${clip(m.ja, 200)}\nModel answer: ${clip(m.en, 200)}\nLearner's answer now: ${ans}` }] });
     if (quiz !== q) return;
     settleQuiz(m, !!data.ok, clip(data.note_ja, 120));
   } catch (e) {
@@ -892,29 +919,29 @@ note_ja: one short, kind sentence in Japanese (at most 40 characters): praise if
 function renderRetry() {
   const root = $("#view-retry"); root.replaceChildren();
   root.append(el("h2", null, "言い直し"));
-  if (!quizMode) quizMode = openMistakes().length || !allBank().length ? "mistake" : "bank";
-  if (allBank().length) root.append(el("div", { class: "row" },
-    [["mistake", "まちがえた文 " + openMistakes().length], ["bank", "自分の文 " + openBank().length]].map(([k, label]) =>
+  if (!quizMode) quizMode = openErr().length || !ownPhrases().length ? "mistake" : "bank";
+  if (ownPhrases().length) root.append(el("div", { class: "row" },
+    [["mistake", "まちがえた文 " + openErr().length], ["bank", "自分の文 " + openOwn().length]].map(([k, label]) =>
       el("button", { class: "btn small" + (quizMode === k ? " primary" : ""), "aria-pressed": quizMode === k ? "true" : "false", onclick: () => { micStop(); quizMode = k; quiz = null; renderRetry(); } }, label))));
   const open = quizPool();
   if (!open.length && !(quiz && quiz.result)) {
     root.append(el("div", { class: "notice" }, quizMode === "bank" ? "自分の文はぜんぶ言えるようになりました。プロフィールを増やしてコースを作り直すと、新しい文が加わります。"
-      : allMistakes().length ? "いま言い直す表現はありません。ぜんぶ克服しました。会話をして、新しい表現に出会いましょう。"
+      : withErr().length ? "いま言い直す表現はありません。ぜんぶ克服しました。会話をして、新しい表現に出会いましょう。"
       : "ここでは、会話で間違えた文をもう一度英語で言い直します。まず会話をして、ふり返りをしてみてください。"));
     return;
   }
-  if (!quiz || !itemById(quiz.id) || (itemById(quiz.id).mastered && !quiz.result)) nextQuiz();
-  const m = itemById(quiz.id), isBank = !!store.bank[m.id];
+  if (!quiz || !phraseById(quiz.id) || (phraseById(quiz.id).mastered && !quiz.result)) nextQuiz();
+  const m = phraseById(quiz.id), isBank = quizMode === "bank";
   root.append(el("p", { class: "tip" }, "のこり " + open.length + "件。2回つづけて言えたら「" + (isBank ? "言える" : "克服") + "」です。"));
-  const step = isBank && courseSteps()[m.step];
+  const stepNo = m.stepId ? stepIndex(m.stepId) + 1 : 0;
   const card = el("div", { class: "card" },
-    el("div", { class: "entry-top" }, el("span", { class: "tag" }, isBank ? (store.scenes[m.scene] ? "場面：" + store.scenes[m.scene].title : step ? "ステップ" + (m.step + 1) + " " + step.title : "自分の文") : m.cat), el("span", null, m.ok && !m.mastered ? "あと1回" : "")));
-  if (isBank && !m.seen) {
+    el("div", { class: "entry-top" }, el("span", { class: "tag" }, isBank ? (store.scenes[m.sceneId] ? "場面：" + store.scenes[m.sceneId].title : stepNo ? "ステップ" + stepNo + " " + courseSteps()[stepNo - 1].title : "自分の文") : m.err.cat), el("span", null, m.ok && !m.mastered ? "あと1回" : "")));
+  if (!m.seen) {
     // first meeting with one's own sentence: listen and copy before being asked to recall it
     card.append(el("h3", null, "まず聞いて、まねして言ってみよう"),
       el("div", { style: "font-size:1.1rem;font-weight:700" }, m.ja),
-      el("div", { class: "correct", lang: "en", style: "font-size:1.35rem" }, el("span", null, m.correct)),
-      synthOK ? el("div", { class: "row" }, el("button", { class: "btn", onclick: () => say(m.correct) }, icon("speaker"), "聞く"), el("button", { class: "btn", onclick: () => say(m.correct, true) }, icon("slow"), "ゆっくり")) : null,
+      el("div", { class: "correct", lang: "en", style: "font-size:1.35rem" }, el("span", null, m.en)),
+      synthOK ? el("div", { class: "row" }, el("button", { class: "btn", onclick: () => say(m.en) }, icon("speaker"), "聞く"), el("button", { class: "btn", onclick: () => say(m.en, true) }, icon("slow"), "ゆっくり")) : null,
       el("button", { class: "btn primary", onclick: () => { m.seen = true; m.quizAt = Date.now(); markDay(); save(); nextQuiz(m.id); renderRetry(); renderStats(); } }, "3回まねして言えた → 次へ"));
     root.append(card); return;
   }
@@ -934,8 +961,8 @@ function renderRetry() {
     if (!quiz.gaveUp) card.append(el("div", { class: "said" }, quiz.answer));
     card.append(el("div", { class: quiz.result.ok ? "good-list" : "insight" },
       el("b", null, quiz.result.ok ? (m.mastered ? (isBank ? "もう自分の言葉です！" : "克服しました！") : "言えました！") : "おしい"), el("div", null, quiz.result.note)));
-    card.append(el("h3", null, "お手本"), el("div", { class: "correct", lang: "en" }, el("span", null, m.correct), spk(m.correct)));
-    if (m.reason) card.append(el("div", { class: "reason" }, m.reason));
+    card.append(el("h3", null, "お手本"), el("div", { class: "correct", lang: "en" }, el("span", null, m.en), spk(m.en)));
+    if (m.err && m.err.reason) card.append(el("div", { class: "reason" }, m.err.reason));
     card.append(el("div", { class: "row" },
       el("button", { class: "btn primary wide", onclick: () => { nextQuiz(m.id); renderRetry(); } }, quizPool().length ? "次へ" : "おわり")));
   }
@@ -943,7 +970,7 @@ function renderRetry() {
 }
 
 /* ---------- rendering: settings ---------- */
-const setUi = { keyMsg: "", keyOk: false, testing: false, backupMsg: "" };
+const setUi = { keyMsg: "", keyOk: false, testing: false, backupMsg: "", pending: null };
 function usageUsd() {
   let usd = 0;
   for (const [k, u] of Object.entries(store.usage || {})) { const m = MODELS[k]; if (m) usd += (u.in / 1e6) * m.inUsd + (u.out / 1e6) * m.outUsd; }
@@ -958,30 +985,30 @@ async function testKey() {
   setUi.testing = false; renderSettings(); renderTalk();
 }
 function exportBackup() {
-  const blob = new Blob([JSON.stringify({ app: "hitokoto", version: 1, exported: new Date().toISOString(), data: store }, null, 2)], { type: "application/json" });
+  const blob = new Blob([JSON.stringify({ app: "hitokoto", version: DATA_VERSION, exported: new Date().toISOString(), data: store }, null, 2)], { type: "application/json" });
   const a = el("a", { href: URL.createObjectURL(blob), download: "hitokoto-backup-" + dayStr() + ".json" });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   setUi.backupMsg = "バックアップを書き出しました。"; renderSettings();
 }
+// Restoring a backup replaces what is on this device. The file is checked and migrated first; nothing changes until the learner confirms.
 async function importBackup(file) {
   try {
     const j = JSON.parse(await file.text());
-    const d = j && j.app === "hitokoto" && j.data;
-    if (!d || typeof d.mistakes !== "object") throw new Error("format");
-    for (const [id, m] of Object.entries(d.mistakes)) if (m && m.correct && (!store.mistakes[id] || (m.at || 0) > (store.mistakes[id].at || 0))) store.mistakes[id] = m;
-    if (d.profile && !profileFilled(store.profile)) store.profile = d.profile;
-    for (const [id, b] of Object.entries(d.bank || {})) if (b && b.correct && !store.bank[id]) store.bank[id] = b;
-    for (const [id, x] of Object.entries(d.scenes || {})) if (x && x.text && !store.scenes[id]) store.scenes[id] = x;
-    for (const [id, x] of Object.entries(d.people || {})) if (x && x.name && !store.people[id]) store.people[id] = x;
-    if (d.course && !courseSteps().length) store.course = d.course;
-    if (d.level && !(store.stats.convs > 0)) store.level = d.level;
-    if (d.stats) {
-      store.stats.days = [...new Set([...(d.stats.days || []), ...store.stats.days])].sort().slice(-365);
-      store.stats.convs = Math.max(store.stats.convs || 0, d.stats.convs || 0);
-    }
-    save(); setUi.backupMsg = "読み込みました。ノートに追加されています。"; renderAll();
-  } catch { setUi.backupMsg = "このファイルは読み込めませんでした。このアプリで書き出したバックアップを選んでください。"; renderSettings(); }
+    if (!j || j.app !== "hitokoto" || !j.data || typeof j.data !== "object") throw new Error("format");
+    const d = migrate(j.data);
+    setUi.pending = d;
+    setUi.backupMsg = "このバックアップ（" + clip(j.exported || "", 10) + "）には、文 " + Object.keys(d.phrases).length + " 件・会話 " + d.stats.convs + " 回の記録があります。";
+  } catch { setUi.pending = null; setUi.backupMsg = "このファイルは読み込めませんでした。このアプリで書き出したバックアップを選んでください。"; }
+  renderSettings();
+}
+function applyImport() {
+  if (!setUi.pending) return;
+  lsSet(K0.beforeImport, store);                 // one step of undo, kept on the device
+  for (const k of Object.keys(store)) delete store[k];
+  Object.assign(store, setUi.pending);
+  setUi.pending = null; setUi.backupMsg = "バックアップの内容に置きかえました。";
+  lsDel(K.talk); talk = null; quiz = null; save(); renderAll();
 }
 function renderSettings() {
   const root = $("#view-settings"); root.replaceChildren();
@@ -1028,7 +1055,7 @@ function renderSettings() {
       el("button", { class: "btn wide", disabled: lv >= 5 ? true : null, onclick: () => setLevel(lv + 1) }, "むずかしくする"))));
   if (courseSteps().length) root.append(el("div", { class: "card" }, el("h3", null, "コースと自分の文"),
     el("div", { class: "kv" }, el("span", null, "コース"), el("b", null, courseSteps().filter((x) => x.passed).length + " / " + courseSteps().length)),
-    el("div", { class: "kv" }, el("span", null, "自分の文（言える / 全部）"), el("b", null, allBank().filter((b) => b.mastered).length + " / " + allBank().length)),
+    el("div", { class: "kv" }, el("span", null, "自分の文（言える / 全部）"), el("b", null, ownPhrases().filter((p) => p.mastered).length + " / " + ownPhrases().length)),
     el("p", { class: "tip" }, "プロフィールを書き足したら作り直せます。ステップの達成はリセットされますが、練習した文の記録は残ります。"),
     el("button", { class: "btn small", style: "align-self:flex-start", disabled: !apiKey || planUi.busy ? true : null, onclick: makePlan }, planUi.busy ? "作っています…（1分ほど）" : "プロフィールから作り直す"),
     planUi.err ? el("div", { class: "err", role: "alert" }, planUi.err) : null));
@@ -1042,12 +1069,15 @@ function renderSettings() {
     el("button", { class: "btn small", style: "align-self:flex-start", onclick: () => { store.usage = {}; save(); renderSettings(); } }, "ゼロにもどす")));
 
   root.append(el("div", { class: "card" }, el("h3", null, "バックアップ"),
-    el("p", { class: "tip" }, "ノートと記録はこのスマホのブラウザの中にあります。ブラウザのデータを消すと一緒に消えるので、ときどき書き出しておくと安心です（APIキーは含まれません）。"),
+    el("p", { class: "tip" }, "「読み込む」は、いまのデータをバックアップの内容に置きかえます。ノートと記録はこのスマホのブラウザの中にあります。ブラウザのデータを消すと一緒に消えるので、ときどき書き出しておくと安心です（APIキーは含まれません）。"),
     el("div", { class: "row" },
       el("button", { class: "btn wide", onclick: exportBackup }, "書き出す"),
       el("button", { class: "btn wide", onclick: () => $("#backup-file").click() }, "読み込む")),
     el("input", { id: "backup-file", type: "file", accept: "application/json,.json", hidden: true, onchange: (e) => { const f = e.target.files[0]; if (f) importBackup(f); e.target.value = ""; } }),
-    setUi.backupMsg ? el("div", { class: "ok", role: "status" }, setUi.backupMsg) : null));
+    setUi.backupMsg ? el("div", { class: "ok", role: "status" }, setUi.backupMsg) : null,
+    setUi.pending ? el("div", { class: "row" },
+      el("button", { class: "btn primary wide", onclick: applyImport }, "いまのデータと置きかえる"),
+      el("button", { class: "btn wide", onclick: () => { setUi.pending = null; setUi.backupMsg = ""; renderSettings(); } }, "やめる")) : null));
 
   root.append(el("div", { class: "card" }, el("h3", null, "このアプリについて"),
     standalone() ? el("p", { class: "tip" }, "インストール済みです。GitHubを更新すると、次に開いたときに自動で新しい版になります。")
