@@ -48,7 +48,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 3px solid var(--mark); outline-offset: 2px; }
 h1, h2, h3, p { margin: 0; }
 h1, h2, h3 { text-wrap: balance; }
-/* Type: hierarchy comes from size, not weight. Only the app name, the largest text, is bold. */
+/* Type: hierarchy comes from size and colour (--ink for text, --muted for supplementary), not weight.
+   Only the app name, the largest text, is bold. */
 h2 { font-size: 1.35rem; font-weight: 500; line-height: 1.4; }
 b, strong { font-weight: 500; }
 h3 { font-size: .8rem; color: var(--muted); letter-spacing: .06em; font-weight: 500; }
@@ -205,3 +206,10 @@ ul.plain { margin: 6px 0; padding-left: 1.2em; display: flex; flex-direction: co
 .insight b, .good-list b { display: block; font-size: 1.15rem; }
 .prompt-ja { font-size: 1.5rem; line-height: 1.45; }
 .prompt-ja.learn { font-size: 1.25rem; }
+
+:root { color-scheme: light; }
+:root[data-theme="light"] { color-scheme: light; }
+/* theme choice in Settings */
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.seg button { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 12px; padding: 10px 6px; font-size: .9rem; }
+.seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }

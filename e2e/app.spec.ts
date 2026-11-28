@@ -205,3 +205,23 @@ test("hints open in a drawer, and the profile is edited in a sheet", async ({ pa
   await expect(page.locator(".msg.ai .en-line")).toHaveCount(2);
   expect(errs).toEqual([]);
 });
+
+test("the theme can be set to dark or light regardless of the device, and is remembered", async ({ page }) => {
+  await seed(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto("/#settings");
+  const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(await bg()).toBe("rgb(238, 242, 246)");
+  await page.getByRole("button", { name: "ダーク" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await bg()).toBe("rgb(14, 20, 32)");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("button", { name: "ダーク" })).toHaveAttribute("aria-pressed", "true");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.getByRole("button", { name: "ライト" }).click();
+  expect(await bg()).toBe("rgb(238, 242, 246)");
+  await page.getByRole("button", { name: "端末と同じ" }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.+/);
+  expect(await bg()).toBe("rgb(14, 20, 32)");
+});

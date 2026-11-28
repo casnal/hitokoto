@@ -4,7 +4,11 @@ import { App } from "./App";
 import { initDb } from "./db";
 import { startShell } from "./pwa";
 import { emit, ui } from "./state";
+import { applyTheme, watchSystemTheme } from "./theme";
 import "./app.css";
+
+applyTheme();          // before the first render, so the chosen theme is there from the start
+watchSystemTheme();
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 startShell();

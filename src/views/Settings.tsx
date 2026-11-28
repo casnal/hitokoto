@@ -10,6 +10,7 @@ import { micOK, synthOK } from "../speech";
 import { quiz } from "../quiz/effects";
 import { emit, key, saveSettings, setKey, settings, ui } from "../state";
 import { talk } from "../talk/effects";
+import { setTheme } from "../theme";
 import { Confirm } from "./parts";
 
 declare const __BUILD__: string;
@@ -63,6 +64,14 @@ export function SettingsView() {
       {modelSelect("model-chat", "会話と言い直しの判定", settings.chatModel, (v) => { settings.chatModel = v; })}
       {modelSelect("model-review", "ふり返り（間違いの指摘）", settings.reviewModel, (v) => { settings.reviewModel = v; })}
       <p className="tip">会話は返事の速さ、ふり返りは指摘のていねいさを優先した組み合わせが初期設定です。</p>
+    </div>
+
+    <div className="card">
+      <h3>表示</h3>
+      <div className="seg" role="group" aria-label="表示モード">
+        {([["system", "端末と同じ"], ["light", "ライト"], ["dark", "ダーク"]] as const).map(([k, label]) =>
+          <button key={k} aria-pressed={settings.theme === k} onClick={() => setTheme(k)}>{label}</button>)}
+      </div>
     </div>
 
     <div className="card">

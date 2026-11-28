@@ -13,8 +13,9 @@ export const lsDel = (k: string) => { try { localStorage.removeItem(k); } catch 
 export const K = { settings: "hitokoto-settings", key: "hitokoto-api-key", talk: "hitokoto-talk" };
 
 /* ---------- settings and key (small, synchronous, kept in localStorage) ---------- */
-export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey }
-export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus" } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
+export type Theme = "system" | "light" | "dark";
+export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey; theme: Theme }
+export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus", theme: "system" } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
 export const saveSettings = () => { lsSet(K.settings, settings); emit(); };
 
 export const key = { value: (() => { try { return localStorage.getItem(K.key) || ""; } catch { return ""; } })() };
