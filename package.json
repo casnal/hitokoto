@@ -1,0 +1,19 @@
+{
+  "name": "hitokoto-eikaiwa",
+  "version": "1.0.0",
+  "description": "AIと英語で話して、間違いをノートにためる自分用の英会話練習PWA",
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "npx --yes serve docs"
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "private": true,
+  "type": "module"
+}

@@ -1,0 +1,103 @@
+// Calls to Claude. The API key lives only in this browser; requests go straight to the Claude API.
+import Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
+import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
+
+// Prices are USD per million tokens, used only for the rough spend estimate in Settings.
+export const MODELS = {
+  haiku: { id: "claude-haiku-5-5", label: "Haiku 5.5（速い・安い）", inUsd: 0.1, outUsd: 0.5 },
+  opus: { id: "claude-opus-5-5", label: "Opus 5.5（ていねい）", inUsd: 4, outUsd: 20 },
+};
+
+export const CATS = ["言えなかった", "語順", "時制", "動詞の形", "冠詞・複数形", "前置詞", "単語えらび", "不自然な言い方", "発音"];
+
+const Hint = z.object({ en: z.string(), ja: z.string() });
+export const ChatSchema = z.object({
+  scene_ja: z.string(),
+  goal_ja: z.string(),
+  reply_en: z.string(),
+  reply_ja: z.string(),
+  hints: z.array(Hint),
+  goal_done: z.boolean(),
+});
+export const ReviewSchema = z.object({
+  summary_ja: z.string(),
+  good_ja: z.array(z.string()),
+  mistakes: z.array(z.object({
+    said: z.string(),
+    correct: z.string(),
+    ja: z.string(),
+    reason_ja: z.string(),
+    category: z.enum(CATS),
+  })),
+  retries: z.array(z.object({ index: z.number(), status: z.enum(["ok", "again", "not_used"]) })),
+});
+export const QuizSchema = z.object({ ok: z.boolean(), note_ja: z.string() });
+export const PingSchema = z.object({ ok: z.boolean() });
+
+export class AiError extends Error {
+  constructor(code, detail) { super(code); this.code = code; this.detail = detail || ""; }
+}
+
+let client = null, clientKey = "";
+function getClient(apiKey) {
+  if (!client || clientKey !== apiKey) {
+    // This is a personal app: the key is typed in by its owner and kept on their own device.
+    client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+    clientKey = apiKey;
+  }
+  return client;
+}
+
+/**
+ * One structured request. Returns { data, content } where `content` is the assistant
+ * content to append to the conversation unchanged.
+ */
+export async function askJSON({ apiKey, model, system, messages, schema, effort = "low", maxTokens = 4000, signal, onUsage }) {
+  if (!apiKey) throw new AiError("no_key");
+  const m = MODELS[model] || MODELS.haiku;
+  const c = getClient(apiKey);
+  let res;
+  try {
+    if (model === "opus") {
+      // Opus can decline a request on a safety check; let the API retry on its default fallback model.
+      res = await c.beta.messages.parse({
+        model: m.id, max_tokens: maxTokens, system, messages,
+        output_config: { effort, format: betaZodOutputFormat(schema) },
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",
+      }, { signal });
+    } else {
+      res = await c.messages.parse({
+        model: m.id, max_tokens: maxTokens, system, messages,
+        output_config: { effort, format: zodOutputFormat(schema) },
+      }, { signal });
+    }
+  } catch (e) {
+    if (e instanceof Anthropic.APIUserAbortError) throw new AiError("cancelled");
+    if (e instanceof Anthropic.AuthenticationError) throw new AiError("auth");
+    if (e instanceof Anthropic.PermissionDeniedError) throw new AiError("permission", e.message);
+    if (e instanceof Anthropic.RateLimitError) throw new AiError("rate");
+    if (e instanceof Anthropic.BadRequestError) throw new AiError("bad_request", e.message);
+    if (e instanceof Anthropic.APIConnectionError) throw new AiError("network");
+    if (e instanceof Anthropic.APIError) throw new AiError(e.status >= 500 ? "server" : "api", e.message);
+    throw new AiError("bad_output", e && e.message);
+  }
+  if (onUsage && res.usage) {
+    const u = res.usage;
+    onUsage(model, (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), u.output_tokens || 0);
+  }
+  if (res.stop_reason === "refusal") throw new AiError("refusal");
+  if (res.stop_reason === "max_tokens") throw new AiError("truncated");
+  if (res.parsed_output == null) throw new AiError("bad_output");
+  return { data: res.parsed_output, content: res.content.map(plainBlock) };
+}
+
+// The SDK attaches the parsed value to text blocks; send back only the fields the API defines.
+function plainBlock(b) {
+  if (b.type === "text") return { type: "text", text: b.text };
+  if (b.type === "thinking") return { type: "thinking", thinking: b.thinking, signature: b.signature };
+  if (b.type === "redacted_thinking") return { type: "redacted_thinking", data: b.data };
+  return b;
+}
