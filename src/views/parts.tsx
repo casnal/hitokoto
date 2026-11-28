@@ -1,5 +1,7 @@
 // Small pieces shared by the screens.
 import { useState, type ReactNode } from "react";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
+import { Drawer, DrawerContent, DrawerDescription, DrawerTitle } from "@/components/ui/drawer";
 import { deleteMistake, dropSentence, fixSentence } from "../logic";
 import { micOK, say, synthOK, type Lang } from "../speech";
 import { emit, key, shortDate, ui } from "../state";
@@ -26,10 +28,30 @@ export function Spk({ text }: { text: string }) {
   return <button className="spk" aria-label="お手本を聞く" onClick={() => say(text)}><Icon name="speaker" /></button>;
 }
 
-/** A delete button that asks once more before acting. */
-export function ConfirmButton({ label = "消す", onConfirm, className = "btn ghost small", style }: { label?: string; onConfirm: () => void; className?: string; style?: React.CSSProperties }) {
-  const [armed, setArmed] = useState(false);
-  return <button className={className} style={style} onClick={() => (armed ? onConfirm() : setArmed(true))}>{armed ? "本当に消す" : label}</button>;
+/**
+ * A confirmation before something that cannot be undone. Give `trigger` for a button that opens it, or control it with
+ * `open` / `onOpenChange`. `children` says what will be lost and what stays.
+ */
+export function Confirm({ trigger, open, onOpenChange, title, children, action, onConfirm }: {
+  trigger?: ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void; title: string; children?: ReactNode; action: string; onConfirm: () => void;
+}) {
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      {trigger && <AlertDialogTrigger asChild>{trigger}</AlertDialogTrigger>}
+      <AlertDialogContent>
+        <AlertDialogTitle>{title}</AlertDialogTitle>
+        <AlertDialogDescription>{children}</AlertDialogDescription>
+        <AlertDialogFooter>
+          <AlertDialogCancel asChild><button className="btn wide">やめる</button></AlertDialogCancel>
+          <AlertDialogAction asChild><button className="btn primary wide" onClick={onConfirm}>{action}</button></AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+/** A small "消す" button that asks before deleting. */
+export function DeleteButton({ title, children, onConfirm, style }: { title: string; children?: ReactNode; onConfirm: () => void; style?: React.CSSProperties }) {
+  return <Confirm title={title} action="削除する" onConfirm={onConfirm} trigger={<button className="btn ghost small" style={style}>消す</button>}>{children}</Confirm>;
 }
 
 /** Press-to-talk buttons. `listening` is the language being heard, or "" when the microphone is closed. */
@@ -63,7 +85,7 @@ export function MistakeCard({ m, removable }: { m: Phrase; removable?: boolean }
       <div className="correct" lang="en"><span>{m.en}</span><Spk text={m.en} /></div>
       <div className="meaning">{m.ja}</div>
       {e.reason && <div className="reason">{e.reason}</div>}
-      {removable && <ConfirmButton style={{ alignSelf: "flex-end" }} onConfirm={() => void deleteMistake(m)} />}
+      {removable && <DeleteButton style={{ alignSelf: "flex-end" }} title="この記録を消しますか？" onConfirm={() => void deleteMistake(m)}><div>「{m.en}」の間違いの記録を消します。{m.src !== "mistake" ? "文そのものは「自分の文」に残ります。" : ""}元には戻せません。</div></DeleteButton>}
     </div>
   );
 }
@@ -75,24 +97,30 @@ export function OwnList({ own }: { own: Phrase[] }) {
 function OwnRow({ b }: { b: Phrase }) {
   const [note, setNote] = useState("");
   const open = ui.fix.id === b.id;
+  const setOpen = (o: boolean) => { if (ui.fix.busy) return; ui.fix.id = o ? b.id : ""; ui.fix.err = ""; emit(); };
   return (
     <div className="own">
       <div className="correct" lang="en">
         <span>{b.en}</span><Spk text={b.en} />
-        <button className="spk" onClick={() => { ui.fix.id = open ? "" : b.id; ui.fix.err = ""; emit(); }}>{open ? "とじる" : "直す"}</button>
+        <button className="spk" onClick={() => setOpen(true)}>直す</button>
       </div>
       <div className="tip">{b.ja}</div>
-      {open && <>
-        <div className="field" style={{ marginTop: 6 }}>
-          <label htmlFor="fix-note">どこが違う？ 実際にはどう言う？（日本語でOK）</label>
-          <textarea id="fix-note" rows={2} maxLength={300} placeholder="例：横浜は3歳までなので、出身は東京と言う" value={note} onChange={(e) => setNote(e.target.value)} />
-        </div>
-        <div className="row" style={{ marginTop: 6 }}>
-          <button className="btn primary small" disabled={ui.fix.busy || !key.value} onClick={() => void fixSentence(b, note)}>{ui.fix.busy ? "直しています…" : "この文を直す"}</button>
-          <button className="btn small" disabled={ui.fix.busy} onClick={() => void dropSentence(b)}>この文は使わない</button>
-        </div>
-        {ui.fix.err && <div className="err" role="alert">{ui.fix.err}</div>}
-      </>}
+      <Drawer open={open} onOpenChange={setOpen}>
+        <DrawerContent>
+          <DrawerTitle>この文を直す</DrawerTitle>
+          <DrawerDescription>事実と違う、こうは言わない、という文を書き直します。理由はプロフィールに残り、次からの文にも反映されます。</DrawerDescription>
+          <div className="card"><div className="correct" lang="en"><span>{b.en}</span></div><div className="tip">{b.ja}</div></div>
+          <div className="field">
+            <label htmlFor="fix-note">どこが違う？ 実際にはどう言う？（日本語でOK）</label>
+            <textarea id="fix-note" rows={3} maxLength={300} placeholder="例：横浜は3歳までなので、出身は東京と言う" value={note} onChange={(e) => setNote(e.target.value)} />
+          </div>
+          {ui.fix.err && <div className="err" role="alert">{ui.fix.err}</div>}
+          <div className="row">
+            <button className="btn primary wide" disabled={ui.fix.busy || !key.value} onClick={() => void fixSentence(b, note)}>{ui.fix.busy ? "直しています…" : "この文を直す"}</button>
+            <button className="btn wide" disabled={ui.fix.busy} onClick={() => void dropSentence(b)}>この文は使わない</button>
+          </div>
+        </DrawerContent>
+      </Drawer>
     </div>
   );
 }

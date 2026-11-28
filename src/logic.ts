@@ -9,6 +9,7 @@ import { dayStr, errCount, levelOf, nextLevel, openErr, openOwn, pickQuiz, pickT
 import { clip, emit, key, settings, ui } from "./state";
 import type { Ctx, ReviewResult } from "./talk/machine";
 import type { Phrase, Profile, Scene, Usage } from "./types";
+import { toast } from "sonner";
 import type { z } from "zod";
 
 /* ---------- AI ---------- */
@@ -43,7 +44,7 @@ function addFactTo(p: Profile, textIn: string, src: "talk" | "fix") {
 /* ---------- profile ---------- */
 export const saveProfileFields = (fields: Record<string, string>) => kvUpdate("profile", (p) => { p.fields = fields; });
 export const removeFact = (id: string) => kvUpdate("profile", (p) => { p.facts = p.facts.filter((f) => f.id !== id); });
-export const addReviewFact = (text: string) => kvUpdate("profile", (p) => addFactTo(p, text, "talk"));
+export const addReviewFact = (text: string) => kvUpdate("profile", (p) => addFactTo(p, text, "talk")).then(() => { toast("プロフィールに追加しました。"); });
 
 /* ---------- conversation: the pieces of work the conversation machine (talk/) starts ---------- */
 /** Build the starting context of a conversation: who the partner is, what to draw out, and the instructions for Claude. */
@@ -217,7 +218,7 @@ export async function deleteMistake(m: Phrase) {
  */
 export async function makePlan(mode: "first" | "redo" | "next") {
   if (ui.plan.busy) return;
-  ui.plan.busy = true; ui.plan.err = ""; ui.plan.confirm = ""; emit();
+  ui.plan.busy = true; ui.plan.err = ""; emit();
   try {
     const [all, profile, course, history, level, scenes] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("course"), kvGet("history"), kvGet("level"), db.scenes.toArray()]);
     const next = mode === "next" && !!course;
@@ -260,6 +261,7 @@ export async function makePlan(mode: "first" | "redo" | "next") {
       await kvSet("course", { n: next ? course.n + 1 : course ? course.n : history.length + 1, made: now, steps });
     });
     ui.plan.sel = null; ui.plan.open = false;
+    toast(next ? "次のコースを作りました。" : "コースを作りました。");
   } catch (e) { ui.plan.err = "作れませんでした。" + errCopy(e); }
   ui.plan.busy = false; emit();
 }
@@ -272,7 +274,8 @@ export async function deleteCourse() {
     await db.phrases.where("stepId").anyOf(ids).modify((p) => { delete p.stepId; });
     await kvSet("course", null);
   });
-  ui.plan.sel = null; ui.plan.confirm = ""; emit();
+  ui.plan.sel = null; emit();
+  toast("コースを削除しました。");
 }
 
 /* ---------- say-it-again practice: the pieces of work the practice machine (quiz/) starts ---------- */
@@ -326,7 +329,7 @@ export async function exportBackup() {
   a.href = URL.createObjectURL(blob); a.download = "hitokoto-backup-" + dayStr() + ".json";
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  ui.set.backupMsg = "バックアップを書き出しました。"; emit();
+  toast("バックアップを書き出しました。");
 }
 /** Restoring a backup replaces what is on this device. The file is checked and migrated first; nothing changes until the learner confirms. */
 export async function importBackup(file: File) {
@@ -342,6 +345,7 @@ export async function importBackup(file: File) {
 export async function applyImport() {
   const next = ui.set.pending; if (!next) return;
   await replaceAll(next);
-  ui.set.pending = null; ui.set.backupMsg = "バックアップの内容に置きかえました。";
+  ui.set.pending = null; ui.set.backupMsg = "";
   emit();
+  toast("バックアップの内容に置きかえました。");
 }

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { updateNow } from "./pwa";
+import { Toaster } from "@/components/ui/sonner";
 import { micStop } from "./speech";
 import { DataProvider, useData } from "./data-context";
 import { openErr, streak, withErr } from "./select";
@@ -34,10 +34,8 @@ function Shell() {
   const d = useData();
   const all = withErr(d.phrases), open = openErr(d.phrases).length, b = ui.banner;
   return <>
-    {(b.update || b.offline) && <div id="banner" className="banner" role="status">
-      {b.update ? <><span>新しい版があります。</span><button onClick={updateNow}>更新する</button></>
-        : <span>オフラインです。ノートは見られますが、AIとの会話と答え合わせにはネットが必要です。</span>}
-    </div>}
+    <Toaster />
+    {b.offline && <div id="banner" className="banner" role="status"><span>オフラインです。ノートは見られますが、AIとの会話と答え合わせにはネットが必要です。</span></div>}
     <div className="wrap">
       <header className="top">
         <div className="brand">

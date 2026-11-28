@@ -38,6 +38,7 @@ export type TalkEvent =
   | { type: "SPOKEN" }
   | { type: "DRAFT"; text: string }
   | { type: "HINTS" }
+  | { type: "HINTS_CLOSE" }
   | { type: "SHOW_JA"; index: number }
   | { type: "MIC_START"; lang: Lang }
   | { type: "MIC_STOP" }
@@ -96,6 +97,7 @@ export function transition(s: TalkState, e: TalkEvent): TalkState {
       if (s.tag === "ready") return { ...s, draft: e.text, error: "" };
       return s.tag === "speaking" ? { ...s, draft: e.text } : s;                // typing while the microphone is open is ignored
     case "HINTS": return isTurn(s) && !s.hints ? { ...s, hints: true, ctx: { ...s.ctx, hintCount: s.ctx.hintCount + 1 } } : s;
+    case "HINTS_CLOSE": return isTurn(s) && s.hints ? { ...s, hints: false } : s;
     case "SHOW_JA": return isTurn(s) || s.tag === "waiting" ? { ...s, ctx: { ...s.ctx, items: s.ctx.items.map((it, i) => (i === e.index ? { ...it, showJa: true } : it)) } } : s;
 
     case "MIC_START": return s.tag === "ready" || s.tag === "speaking" ? { tag: "listening", ctx: s.ctx, draft: s.draft, hints: s.hints, lang: e.lang, base: s.draft } : s;

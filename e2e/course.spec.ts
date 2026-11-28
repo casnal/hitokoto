@@ -64,7 +64,7 @@ test("finishing the last step offers the next course, built from how this one we
 
   // the finished course can still be opened, and a step talked through again
   await page.getByRole("button", { name: "ひらく" }).click();
-  await page.locator(".card", { hasText: "これまでのコース" }).getByRole("button", { name: "自己紹介" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "自己紹介" }).click();
   await expect(page.locator(".msg.ai .en-line")).toHaveCount(1);
   expect(fake.systems.at(-1)).toContain("Scene to play (fixed, part of the learner's course):\nx");
   expect(errs).toEqual([]);
@@ -74,13 +74,15 @@ test("redoing the course asks first, then keeps practice on sentences that retur
   await fakeClaude(context, { plan: { course: [{ title_ja: "新しい題", goal_ja: "新しい目標", situation_en: "n" }], sentences: [{ en: "I'm the CTO.", ja: "CTOです。", step: 0 }, { en: "Brand new.", ja: "新規", step: 0 }] } });
   await seed(page, almostDone());
   await page.goto("/#settings");
+  const dialog = page.getByRole("alertdialog");
   await page.getByRole("button", { name: "作り直す" }).click();
-  await expect(page.getByText("コース 1 を作り直します")).toBeVisible();
-  await expect(page.getByText("元には戻せません")).toBeVisible();
+  await expect(dialog).toContainText("コース 1 を作り直しますか？");
+  await expect(dialog).toContainText("元には戻せません");
   expect((await stored(page)).course.steps).toHaveLength(2);        // nothing has happened yet
-  await page.getByRole("button", { name: "やめる" }).click();
+  await dialog.getByRole("button", { name: "やめる" }).click();
+  await expect(dialog).toHaveCount(0);
   await page.getByRole("button", { name: "作り直す" }).click();
-  await page.getByRole("button", { name: "作り直す" }).click();     // the confirming button
+  await dialog.getByRole("button", { name: "作り直す" }).click();
   await expect.poll(async () => (await stored(page)).course.steps.length).toBe(1);
   const d = await stored(page), step = d.course.steps[0].id;
   expect(d.course.n).toBe(1); expect(d.history).toHaveLength(0);
@@ -96,8 +98,8 @@ test("deleting the course asks first and keeps what was practised", async ({ pag
   await seed(page, almostDone());
   await page.goto("/#settings");
   await page.getByRole("button", { name: "削除する" }).click();
-  await expect(page.getByText("コース 1 を削除します")).toBeVisible();
-  await page.getByRole("button", { name: "削除する" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("コース 1 を削除しますか？");
+  await page.getByRole("alertdialog").getByRole("button", { name: "削除する" }).click();
   await expect(page.getByText("コースと自分の文")).toHaveCount(0);
   const d = await stored(page);
   expect(d.course).toBeNull();

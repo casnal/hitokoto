@@ -1,0 +1,33 @@
+/* Entry stylesheet. The app's own CSS (styles.css) sits in a layer below Tailwind's utilities, so a utility class always
+   wins where one is used. Tailwind's preflight reset is not loaded: styles.css already sets the base styles. */
+@layer theme, app, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "./styles.css" layer(app);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "tw-animate-css";
+
+/* shadcn/ui colour tokens, mapped onto the app's own variables (which already switch for dark mode).
+   To restyle, change the variables in styles.css or point these somewhere else. */
+@theme inline {
+  --color-background: var(--bg);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--on-accent);
+  --color-secondary: var(--accent-soft);
+  --color-secondary-foreground: var(--accent);
+  --color-muted: var(--bg);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--mark-soft);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--warn);
+  --color-border: var(--line);
+  --color-input: var(--line);
+  --color-ring: var(--mark);
+  --font-sans: var(--font-ja);
+  --radius-lg: 18px;
+  --radius-md: 12px;
+}

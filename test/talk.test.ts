@@ -68,6 +68,8 @@ describe("the learner's turn", () => {
     const s = run(turn(), { type: "HINTS" }, { type: "HINTS" });
     expect(s).toMatchObject({ tag: "ready", hints: true });
     if (s.tag === "ready") expect(s.ctx.hintCount).toBe(1);
+    const closed = run(s, { type: "HINTS_CLOSE" }, { type: "HINTS" });               // closing and reopening counts again
+    if (closed.tag === "ready") expect(closed.ctx.hintCount).toBe(2);
     const next = run(s, { type: "SEND", text: "Yes", run: 2 }, REPLY(2));
     expect(next).toMatchObject({ hints: false });
   });

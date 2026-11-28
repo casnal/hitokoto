@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { Progress } from "@/components/ui/progress";
 import { MODELS, type ModelKey } from "../ai";
 import { LEVELS } from "../content";
 import { useData } from "../data-context";
@@ -9,6 +10,7 @@ import { micOK, synthOK } from "../speech";
 import { quiz } from "../quiz/effects";
 import { emit, key, saveSettings, setKey, settings, ui } from "../state";
 import { talk } from "../talk/effects";
+import { Confirm } from "./parts";
 
 declare const __BUILD__: string;
 
@@ -78,25 +80,26 @@ export function SettingsView() {
       <div className="kv"><span>コース {d.course.n}</span><b>{steps.filter((x) => x.passed).length} / {steps.length}</b></div>
       <div className="kv"><span>自分の文（言える / 全部）</span><b>{own.filter((p) => p.mastered).length} / {own.length}</b></div>
       {d.history.length > 0 && <div className="kv"><span>修了したコース</span><b>{d.history.length}</b></div>}
-      {!plan.confirm && <div className="row">
-        <button className="btn wide" disabled={!key.value || plan.busy} onClick={() => { plan.confirm = "redo"; emit(); }}>{plan.busy ? "作っています…（1分ほど）" : "作り直す"}</button>
-        <button className="btn wide" disabled={plan.busy} onClick={() => { plan.confirm = "delete"; emit(); }}>削除する</button>
-      </div>}
-      {plan.confirm && <div className="insight">
-        <b>{plan.confirm === "redo" ? "コース " + d.course.n + " を作り直します" : "コース " + d.course.n + " を削除します"}</b>
-        <ul className="plain">
-          <li>消えるもの：このコースのステップと達成の記録（{steps.filter((x) => x.passed).length} / {steps.length}）、まだ練習していない文</li>
-          <li>残るもの：{plan.confirm === "redo" ? "新しいコースにも出てくる文の進み具合、" : ""}練習済みの文（ステップなしの「自分の文」になります）、まちがいノート、登録した場面、プロフィール{d.history.length > 0 ? "、修了したコース" : ""}</li>
-          {plan.confirm === "redo" && <li>いまのプロフィールから同じ番号のコースを作ります。1分ほどかかり、ふり返り用のモデルを1回使います。</li>}
-          <li>元には戻せません。残したい場合は、先に下の「書き出す」でバックアップを取ってください。</li>
-        </ul>
-        <div className="row">
-          {plan.confirm === "redo"
-            ? <button className="btn primary wide" onClick={() => void makePlan("redo")}>作り直す</button>
-            : <button className="btn primary wide" onClick={() => void deleteCourse()}>削除する</button>}
-          <button className="btn wide" onClick={() => { plan.confirm = ""; emit(); }}>やめる</button>
-        </div>
-      </div>}
+      <Progress value={own.filter((p) => p.mastered).length} max={own.length || 1} aria-label="自分の文の習得" />
+      <div className="row">
+        <Confirm title={"コース " + d.course.n + " を作り直しますか？"} action="作り直す" onConfirm={() => void makePlan("redo")}
+          trigger={<button className="btn wide" disabled={!key.value || plan.busy}>{plan.busy ? "作っています…（1分ほど）" : "作り直す"}</button>}>
+          <ul className="plain">
+            <li>消えるもの：このコースのステップと達成の記録（{steps.filter((x) => x.passed).length} / {steps.length}）、まだ練習していない文</li>
+            <li>残るもの：新しいコースにも出てくる文の進み具合、練習済みの文（ステップなしの「自分の文」になります）、まちがいノート、登録した場面、プロフィール{d.history.length > 0 ? "、修了したコース" : ""}</li>
+            <li>いまのプロフィールから同じ番号のコースを作ります。1分ほどかかり、ふり返り用のモデルを1回使います。</li>
+            <li>元には戻せません。残したい場合は、先に「書き出す」でバックアップを取ってください。</li>
+          </ul>
+        </Confirm>
+        <Confirm title={"コース " + d.course.n + " を削除しますか？"} action="削除する" onConfirm={() => void deleteCourse()}
+          trigger={<button className="btn wide" disabled={plan.busy}>削除する</button>}>
+          <ul className="plain">
+            <li>消えるもの：このコースのステップと達成の記録（{steps.filter((x) => x.passed).length} / {steps.length}）、まだ練習していない文</li>
+            <li>残るもの：練習済みの文（ステップなしの「自分の文」になります）、まちがいノート、登録した場面、プロフィール{d.history.length > 0 ? "、修了したコース" : ""}</li>
+            <li>元には戻せません。残したい場合は、先に「書き出す」でバックアップを取ってください。</li>
+          </ul>
+        </Confirm>
+      </div>
       {plan.err && <div className="err" role="alert">{plan.err}</div>}
     </div>}
 
@@ -117,11 +120,12 @@ export function SettingsView() {
         <button className="btn wide" onClick={() => file.current && file.current.click()}>読み込む</button>
       </div>
       <input id="backup-file" ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
-      {s.backupMsg && <div className="ok" role="status">{s.backupMsg}</div>}
-      {s.pending && <div className="row">
-        <button className="btn primary wide" onClick={() => { talk.dispatch({ type: "LEAVE" }); quiz.dispatch({ type: "RESET" }); void applyImport(); }}>いまのデータと置きかえる</button>
-        <button className="btn wide" onClick={() => { s.pending = null; s.backupMsg = ""; emit(); }}>やめる</button>
-      </div>}
+      {!s.pending && s.backupMsg && <div className="err" role="alert">{s.backupMsg}</div>}
+      <Confirm open={!!s.pending} onOpenChange={(o) => { if (!o) { s.pending = null; s.backupMsg = ""; emit(); } }} title="いまのデータと置きかえますか？" action="いまのデータと置きかえる"
+        onConfirm={() => { talk.dispatch({ type: "LEAVE" }); quiz.dispatch({ type: "RESET" }); void applyImport(); }}>
+        <div>{s.backupMsg}</div>
+        <div>このスマホにあるいまのデータは、バックアップの内容に置きかわります。直前の状態は端末内に1世代だけ残ります。</div>
+      </Confirm>
     </div>
 
     <div className="card">

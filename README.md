@@ -17,6 +17,7 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 |---|---|
 | TypeScript + Vite | 言語とビルド |
 | React 19 | 画面 |
+| Tailwind CSS v4 + shadcn/ui（一部） | 確認ダイアログ、ドロワー、シート、通知、進捗バー。それ以外は `src/styles.css` |
 | Dexie（IndexedDB） | 学習データの保存 |
 | vite-plugin-pwa + Workbox | Service Worker、マニフェスト、オフライン起動、更新 |
 | Anthropic SDK + zod | Claude の呼び出しと構造化出力 |
@@ -40,8 +41,17 @@ AIと英語で話して、間違いを会話のあとにまとめてノートに
 | `src/ai.ts` | SDK の呼び出し、モデル、応答のスキーマ |
 | `src/speech.ts` / `src/pwa.ts` | 音声の入出力 / 更新・オフライン・インストール |
 | `src/views/` | 画面（React） |
+| `src/components/ui/` | shadcn/ui の部品（Alert Dialog、Drawer、Sheet、Sonner、Progress）。必要な分だけ手で置いている |
+| `src/app.css` | スタイルの入口。Tailwind の読み込みと、shadcn の色トークンを既存のCSS変数に対応させる定義 |
 
 学習データの正はデータベース。処理はトランザクションでDBを書き換え、画面は `liveQuery` でそれに追従する（メモリ上に学習データの写しは持たない）。会話と言い直しの進行は、Reactの外に置いたステートマシン（`talk/` `quiz/`）が持つ。状態は Discriminated Union、遷移は純粋関数で、非同期処理の結果は実行番号つきのイベントとして戻り、古いものは遷移関数が無視する。起動時とバックアップ読み込み時は必ず `migrate()` を通す。
+
+## スタイルの方針
+
+- 既存の画面は `src/styles.css`（素のCSS）。新しく置き換えた部品だけ Tailwind で書く。
+- `src/app.css` で `styles.css` を Tailwind のユーティリティより下のレイヤーに置いているので、ユーティリティを付ければ必ず勝つ。Tailwind の初期化CSS（preflight）は読み込まない。枠線を引くときは `border border-solid` と書く。
+- 配色は `styles.css` の先頭のCSS変数を変える。shadcn のトークン（`--color-primary` など）は `app.css` でその変数を参照している。
+- 部品を増やすときは `src/components/ui/` に置く。採用しているのは、取り消せない操作の確認（Alert Dialog）、下から出る一覧やフォーム（Drawer）、長いフォーム（Sheet）、一時的な通知（Sonner）、進み具合（Progress）。
 
 ## データの置き場所
 
@@ -71,4 +81,4 @@ npm run e2e         # 通しテスト（ビルドしたものに対して。Clau
 
 変更したら `npm run build` して `docs/` ごとコミットする。`main` に入ると公開される。push のたびに GitHub Actions（`.github/workflows/ci.yml`）が、型チェック → 単体テスト → ビルド → 通しテストを実行する。
 
-通しテストは `e2e/` にある。`app.spec.ts`（初回設定、会話とふり返り、場面、文の訂正、言い直し、旧データの引き継ぎとバックアップ）、`course.spec.ts`（修了と次のコース、作り直し、削除）、`pwa.spec.ts`（オフライン起動）。
+通しテストは `e2e/` にある。`app.spec.ts`（初回設定、会話とふり返り、場面、文の訂正、言い直し、旧データの引き継ぎとバックアップ、ヒントのドロワーとプロフィールのシート）、`course.spec.ts`（修了と次のコース、作り直し、削除）、`pwa.spec.ts`（オフライン起動）。

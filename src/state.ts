@@ -26,13 +26,13 @@ export const ui = {
   fatal: "",
   view: "talk" as "talk" | "notes" | "retry" | "settings",
   editProfile: false,
-  plan: { busy: false, err: "", sel: null as string | null, open: false, past: false, confirm: "" as "" | "redo" | "delete" },
+  plan: { busy: false, err: "", sel: null as string | null, open: false, past: false },
   scene: { adding: false, busyId: "", err: "", open: "" },
   fix: { id: "", busy: false, err: "" },
   quizMode: "" as "" | "mistake" | "bank",
   notes: { cat: null as string | null, sort: "new" as "new" | "many" },
   set: { keyMsg: "", keyOk: false, testing: false, backupMsg: "", pending: null as Store | null },
-  banner: { offline: typeof navigator !== "undefined" && !navigator.onLine, update: false },
+  banner: { offline: typeof navigator !== "undefined" && !navigator.onLine },
   shell: { canInstall: false, persisted: null as boolean | null },
 };
 

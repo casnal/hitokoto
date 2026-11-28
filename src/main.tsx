@@ -4,7 +4,7 @@ import { App } from "./App";
 import { initDb } from "./db";
 import { startShell } from "./pwa";
 import { emit, ui } from "./state";
-import "./styles.css";
+import "./app.css";
 
 createRoot(document.getElementById("root")!).render(<StrictMode><App /></StrictMode>);
 startShell();

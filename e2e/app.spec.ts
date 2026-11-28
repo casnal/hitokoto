@@ -101,7 +101,8 @@ test("a registered scene is prepared, rehearsed and keeps its sentences", async 
   await page.getByRole("button", { name: "もう一度会話する" }).click();
   const card = page.locator(".card.person", { hasText: "懇親会の立ち話" });
   await card.getByRole("button", { name: "消す" }).click();
-  await card.getByRole("button", { name: "本当に消す" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("練習済みの文は「自分の文」に残ります");
+  await page.getByRole("alertdialog").getByRole("button", { name: "削除する" }).click();
   await expect(card).toHaveCount(0);
   d = await stored(page);
   expect(d.scenes).toHaveLength(0);
@@ -116,7 +117,8 @@ test("correcting a prepared sentence rewrites it and remembers why", async ({ pa
   await page.getByRole("button", { name: "コースを作る" }).click();
   await page.getByRole("button", { name: "直す" }).click();
   await page.fill("#fix-note", "横浜は3歳までなので東京と言う");
-  await page.getByRole("button", { name: "この文を直す" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "この文を直す" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByText("I'm from Tokyo, Japan.")).toBeVisible();
   const d = await stored(page);
   expect(d.phrases.map((p: any) => p.en)).toEqual(["I'm from Tokyo, Japan."]);
@@ -168,10 +170,38 @@ test("data from the old version is carried over, and a backup can be restored", 
   await page.reload();
   await page.click("#tab-settings");
   await page.setInputFiles("#backup-file", file);
-  await expect(page.getByText("文 4 件・会話 3 回")).toBeVisible();
-  await page.getByRole("button", { name: "いまのデータと置きかえる" }).click();
+  await expect(page.getByRole("alertdialog")).toContainText("文 4 件・会話 3 回");
+  await page.getByRole("alertdialog").getByRole("button", { name: "いまのデータと置きかえる" }).click();
   await expect(page.getByText("置きかえました")).toBeVisible();
   d = await stored(page);
   expect(d.phrases).toHaveLength(4); expect(d.course.steps).toHaveLength(2); expect(d.stats.convs).toBe(3);
+  expect(errs).toEqual([]);
+});
+
+test("hints open in a drawer, and the profile is edited in a sheet", async ({ page, context }) => {
+  const errs = watchErrors(page); await fakeClaude(context);
+  await seed(page, { v: 3, profile: { fields: { role: "CTO" }, facts: [] }, course: { n: 1, made: 1, steps: [{ id: "s1", title: "自己紹介", goal: "名前", situation: "x", passed: true, tries: 1 }, { id: "s2", title: "仕事", goal: "役職", situation: "y", passed: false, tries: 0 }] } });
+  await page.goto("/");
+  await expect(page.getByRole("progressbar", { name: "コースの進み具合" })).toHaveAttribute("aria-valuenow", "1");
+
+  await page.getByRole("button", { name: "見る・変える" }).click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toContainText("あなたのこと");
+  await sheet.locator("#pf-hobby").fill("登山");
+  await sheet.getByRole("button", { name: "保存する" }).click();
+  await expect(sheet).toHaveCount(0);
+  expect((await stored(page)).profile.fields).toEqual({ role: "CTO", hobby: "登山" });
+
+  await page.getByRole("button", { name: "すべてのステップ" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "自己紹介" }).click();
+  await expect(page.getByRole("heading", { name: "自己紹介" })).toBeVisible();
+  await page.getByRole("button", { name: "このステップを話す" }).click();
+  await expect(page.locator(".msg.ai .en-line")).toHaveCount(1);
+  await page.getByRole("button", { name: /ヒントを見る/ }).click();
+  await expect(page.getByRole("dialog")).toContainText("I'm the CTO.");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.fill("#talk-input", "I'm the CTO"); await page.keyboard.press("Enter");
+  await expect(page.locator(".msg.ai .en-line")).toHaveCount(2);
   expect(errs).toEqual([]);
 });

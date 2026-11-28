@@ -1,6 +1,8 @@
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import tailwindcss from "@tailwindcss/vite";
+import { fileURLToPath } from "node:url";
 
 // One stamp per build (Japan time), shown in Settings.
 const now = new Date(Date.now() + 9 * 3600 * 1000).toISOString();
@@ -10,8 +12,10 @@ export default defineConfig({
   base: "./",                       // served from a sub-path on GitHub Pages
   define: { __BUILD__: JSON.stringify(BUILD) },
   build: { outDir: "docs", emptyOutDir: true, target: "es2022" },
+  resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   plugins: [
     react(),
+    tailwindcss(),
     VitePWA({
       registerType: "prompt",       // the app decides when to switch: at once when idle, with a banner mid-conversation
       includeAssets: ["icons/*.png"],

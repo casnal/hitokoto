@@ -1,4 +1,5 @@
 // The installed-app shell: updates, offline notice, install prompt, keeping the screen on.
+import { toast } from "sonner";
 import { registerSW } from "virtual:pwa-register";
 import { quizActive } from "./quiz/effects";
 import { hush } from "./speech";
@@ -34,7 +35,10 @@ export function startShell() {
   // A new version: switch at once when nothing is in progress, otherwise offer it and let the learner choose the moment.
   applyUpdate = registerSW({
     immediate: true,
-    onNeedRefresh() { if (busyNow()) { ui.banner.update = true; emit(); } else updateNow(); },
+    onNeedRefresh() {
+      if (!busyNow()) return updateNow();
+      toast("新しい版があります。", { id: "update", duration: Infinity, action: { label: "更新する", onClick: updateNow } });
+    },
     onRegisteredSW(_url, reg) {
       if (!reg) return;
       const check = () => { if (navigator.onLine) reg.update().catch(() => { /* offline */ }); };
