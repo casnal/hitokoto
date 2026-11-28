@@ -74,7 +74,7 @@ test("a free conversation adds a partner who can be met again", async ({ page, c
   await page.getByRole("button", { name: /会話を終えてふり返る/ }).click();
   await page.getByRole("button", { name: "もう一度会話する" }).click();
   await page.getByRole("button", { name: "Alex とまた話す" }).click();
-  await expect(page.locator(".msg.ai")).toHaveCount(1);
+  await expect(page.locator(".msg.ai .en-line")).toHaveCount(1);        // the reply itself, not the "thinking" bubble
   expect(fake.systems.at(-1)).toContain("You are Alex (取引先のエンジニア)");
   expect(fake.systems.at(-1)).toContain("- The learner is a CTO.");
   expect((await stored(page)).people).toHaveLength(1);

@@ -1,14 +1,17 @@
 import { useState } from "react";
 import { CATEGORIES, HELPERS, LEVELS, PROFILE, PROFILE_ITEMS } from "../content";
+import { useData, type Data } from "../data-context";
 import {
-  addReviewFact, addScene, ask, closeReview, deleteScene, discardSavedTalk, finishTalk, leaveTalk, makePlan, openHints, prepareScene, resumeTalk, savedTalk, send, startTalk,
+  addReviewFact, addScene, ask, closeReview, deletePerson, deleteScene, discardSavedTalk, finishTalk, leaveTalk, makePlan, openHints, prepareScene, removeFact, resumeTalk,
+  savedTalk, saveProfileFields, send, startTalk,
 } from "../logic";
+import { levelOf, ownPhrases } from "../select";
 import { micOK, say, synthOK } from "../speech";
-import { courseSteps, emit, key, levelNow, myScenes, ownPhrases, phraseById, save, saveSettings, settings, store, ui, type Talk } from "../state";
+import { emit, key, saveSettings, settings, ui, type Talk } from "../state";
 import type { Scene } from "../types";
 import { ConfirmButton, Icon, MicButtons, MistakeCard, OwnList } from "./parts";
 
-const profileFilled = () => PROFILE_ITEMS.some((f) => store.profile.fields[f.k]) || store.profile.facts.length > 0;
+const profileFilled = (d: Data) => PROFILE_ITEMS.some((f) => d.profile.fields[f.k]) || d.profile.facts.length > 0;
 
 export function TalkView() {
   const t = ui.talk;
@@ -24,8 +27,9 @@ export function TalkView() {
 
 /* ---------- start screen ---------- */
 function Start() {
-  const saved = savedTalk(), hasKey = !!key.value, filled = profileFilled();
-  const people = Object.values(store.people).sort((a, b) => b.at - a.at);
+  const d = useData(), lv = levelOf(d.level);
+  const saved = savedTalk(), hasKey = !!key.value, filled = profileFilled(d);
+  const people = [...d.people].sort((a, b) => b.at - a.at);
   if (ui.editProfile) return <ProfileForm />;
   return <>
     {!hasKey && <div className="card">
@@ -51,18 +55,18 @@ function Start() {
         <div className="card person" key={x.id}>
           <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
             <div><b>{x.name}</b><span className="tip">　{x.ja}・{x.meets}回</span></div>
-            <ConfirmButton onConfirm={() => { delete store.people[x.id]; save(); }} />
+            <ConfirmButton onConfirm={() => void deletePerson(x.id)} />
           </div>
           {x.last && <div className="tip">前回：{x.last}</div>}
-          <button className="btn" disabled={!hasKey} onClick={() => startTalk({ person: x })}>{x.name} とまた話す</button>
+          <button className="btn" disabled={!hasKey} onClick={() => void startTalk({ person: x })}>{x.name} とまた話す</button>
         </div>
       ))}
     </div>}
     <div className="stack" style={{ gap: 10 }}>
       <h2>自由に話す</h2>
-      <p className="tip">会話中は間違いを指摘しません。終わってから、まとめてふり返ります。いまのレベル：{levelNow()}（{LEVELS[levelNow()].name}）</p>
+      <p className="tip">会話中は間違いを指摘しません。終わってから、まとめてふり返ります。いまのレベル：{lv}（{LEVELS[lv].name}）</p>
       <div className="cat-grid">
-        {CATEGORIES.map((c) => <button key={c.id} className="cat" disabled={!hasKey} onClick={() => startTalk({ cat: c })}><b>{c.name}</b><small>{c.desc}</small></button>)}
+        {CATEGORIES.map((c) => <button key={c.id} className="cat" disabled={!hasKey} onClick={() => void startTalk({ cat: c })}><b>{c.name}</b><small>{c.desc}</small></button>)}
       </div>
     </div>
     {filled && <ProfileSummary />}
@@ -70,7 +74,7 @@ function Start() {
 }
 
 function ProfileSummary() {
-  const p = store.profile, items = PROFILE_ITEMS.filter((f) => p.fields[f.k]);
+  const p = useData().profile, items = PROFILE_ITEMS.filter((f) => p.fields[f.k]);
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -86,12 +90,12 @@ function ProfileSummary() {
 }
 
 function ProfileForm() {
-  const p = store.profile, filled = profileFilled();
+  const d = useData(), p = d.profile, filled = profileFilled(d);
   const [fields, setFields] = useState<Record<string, string>>({ ...p.fields });
   const close = () => { ui.editProfile = false; emit(); window.scrollTo({ top: 0 }); };
   const submit = () => {
-    p.fields = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
-    ui.editProfile = false; save(); window.scrollTo({ top: 0 });
+    void saveProfileFields(Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v)));
+    ui.editProfile = false; emit(); window.scrollTo({ top: 0 });
   };
   return (
     <div className="card">
@@ -111,7 +115,7 @@ function ProfileForm() {
         {p.facts.map((x) => (
           <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }} key={x.id}>
             <span className="me-line"><span>{x.src === "fix" ? "訂正" : "会話"}</span>{x.text}</span>
-            <button className="btn ghost small" aria-label="消す" onClick={() => { p.facts = p.facts.filter((y) => y.id !== x.id); save(); }}>消す</button>
+            <button className="btn ghost small" aria-label="消す" onClick={() => void removeFact(x.id)}>消す</button>
           </div>
         ))}
       </>}
@@ -124,9 +128,9 @@ function ProfileForm() {
 }
 
 function CourseCard() {
-  const steps = courseSteps(), plan = ui.plan, hasKey = !!key.value;
+  const d = useData(), steps = d.course ? d.course.steps : [], plan = ui.plan, hasKey = !!key.value;
   if (!steps.length) {
-    if (!profileFilled()) return null;
+    if (!profileFilled(d)) return null;
     return (
       <div className="card">
         <h2>あなた専用のコースを作る</h2>
@@ -138,7 +142,7 @@ function CourseCard() {
   }
   const passed = steps.filter((x) => x.passed).length;
   const cur = steps.find((x) => x.id === plan.sel) || steps.find((x) => !x.passed) || steps[steps.length - 1];
-  const own = ownPhrases().filter((p) => p.stepId === cur.id);
+  const own = ownPhrases(d.phrases).filter((p) => p.stepId === cur.id);
   return (
     <div className="card">
       <div className="row" style={{ justifyContent: "space-between" }}>
@@ -158,18 +162,18 @@ function CourseCard() {
         <div className="goal-line">目標：{cur.goal}</div>
       </div>
       {own.length > 0 && <><h3>このステップで使う、あなたの文（先に聞いて、まねしてみよう）</h3><OwnList own={own} /></>}
-      <button className="btn primary" disabled={!hasKey} onClick={() => startTalk({ step: cur })}>このステップを話す</button>
+      <button className="btn primary" disabled={!hasKey} onClick={() => void startTalk({ step: cur })}>このステップを話す</button>
     </div>
   );
 }
 
 function ScenesSection() {
-  const sc = ui.scene;
+  const sc = ui.scene, scenes = [...useData().scenes].sort((a, b) => b.at - a.at);
   return (
     <div className="stack" style={{ gap: 10 }}>
       <h2>自分の場面</h2>
       <p className="tip">過去に困った場面や、これから必要になる場面を登録すると、その場面の練習と、そこで言う文を用意します。いくつでも登録できます。</p>
-      {myScenes().map((x) => <SceneCard key={x.id} sc={x} />)}
+      {scenes.map((x) => <SceneCard key={x.id} sc={x} />)}
       {sc.adding ? <SceneForm /> : <button className="btn" onClick={() => { sc.adding = true; emit(); }}>＋ 場面を登録する</button>}
       {sc.err && <div className="err" role="alert">{sc.err}</div>}
     </div>
@@ -177,19 +181,19 @@ function ScenesSection() {
 }
 function SceneCard({ sc }: { sc: Scene }) {
   const u = ui.scene, hasKey = !!key.value;
-  const own = ownPhrases().filter((p) => p.sceneId === sc.id), open = u.open === sc.id, busy = u.busyId === sc.id;
+  const own = ownPhrases(useData().phrases).filter((p) => p.sceneId === sc.id), open = u.open === sc.id, busy = u.busyId === sc.id;
   return (
     <div className="card person">
       <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
         <div><b>{sc.title}</b><span className="tip">　{sc.kind === "past" ? "困った場面" : "これからの場面"}{sc.tries ? "・" + sc.tries + "回" : ""}{sc.passed ? "・達成" : ""}</span></div>
-        <ConfirmButton onConfirm={() => deleteScene(sc.id)} />
+        <ConfirmButton onConfirm={() => void deleteScene(sc.id)} />
       </div>
       {sc.goal && <div><span className="goal-line" style={{ marginTop: 0 }}>目標：{sc.goal}</span></div>}
       <div className="tip">{sc.text.slice(0, open ? 800 : 60)}{!open && sc.text.length > 60 ? "…" : ""}</div>
       {open && own.length > 0 && <><h3>この場面で言う文（先に聞いて、まねしてみよう）</h3><OwnList own={own} /></>}
       <div className="row">
         {sc.ready
-          ? <button className="btn primary wide" disabled={!hasKey} onClick={() => startTalk({ scene: sc })}>この場面を話す</button>
+          ? <button className="btn primary wide" disabled={!hasKey} onClick={() => void startTalk({ scene: sc })}>この場面を話す</button>
           : <button className="btn primary wide" disabled={!hasKey || !!u.busyId} onClick={() => void prepareScene(sc)}>{busy ? "準備しています…（30秒ほど）" : "場面を準備する"}</button>}
         {sc.ready && <button className="btn wide" onClick={() => { u.open = open ? "" : sc.id; emit(); }}>{open ? "とじる" : "言う文を見る（" + own.length + "）"}</button>}
       </div>
@@ -218,7 +222,7 @@ function SceneForm() {
         <textarea id="sc-want" rows={3} maxLength={600} value={want} onChange={(e) => setWant(e.target.value)} placeholder="例：うちは物流会社向けのSaaSを作っている、と言いたい。相手の会社のことも聞き返したい。" />
       </div>
       <div className="row">
-        <button className="btn primary wide" onClick={() => addScene(kind, text, want)}>登録して準備する</button>
+        <button className="btn primary wide" onClick={() => void addScene(kind, text, want)}>登録して準備する</button>
         <button className="btn wide" onClick={() => { ui.scene.adding = false; ui.scene.err = ""; emit(); }}>やめる</button>
       </div>
     </div>
@@ -282,14 +286,16 @@ function Chat({ t }: { t: Talk }) {
 
 /* ---------- review ---------- */
 function Review({ t }: { t: Talk }) {
-  const r = t.review!;
+  const r = t.review!, d = useData();
+  const phraseById = (id: string) => d.phrases.find((p) => p.id === id);
+  const person = r.person ? d.people.find((x) => x.id === r.person) : undefined;
   const notes: string[] = [];
   if (r.step) notes.push(r.step.passed ? "コースの「" + r.step.title + "」を達成しました。次のステップに進めます。" : "コースの「" + r.step.title + "」は、目標まであと少し。もう一度話してみましょう。");
   if (r.scene) notes.push(r.scene.passed ? "「" + r.scene.title + "」の目標を達成しました。何度でも話せます。" : "「" + r.scene.title + "」は、目標まであと少し。もう一度話してみましょう。");
   if (r.level && r.level.to > r.level.from) notes.push("レベルが " + r.level.from + " → " + r.level.to + " に上がりました。次から相手の話が少し長くなります。");
   else if (r.level && r.level.to < r.level.from) notes.push("次の会話は、相手がもう少しやさしく話します（レベル " + r.level.from + " → " + r.level.to + "）。");
   else if (r.level && r.level.almost) notes.push("この調子でもう1回話せたら、レベルが上がります。");
-  if (r.person && store.people[r.person]) notes.push(store.people[r.person].name + " とは「続きから話す」でまた会えます。");
+  if (person) notes.push(person.name + " とは「続きから話す」でまた会えます。");
   const ms = r.ids.map(phraseById).filter((m) => !!m && !!m.err);
   return <>
     <div className="stack" style={{ gap: 6 }}><h2>ふり返り</h2><div className="tip">{t.scene}</div></div>
@@ -306,7 +312,7 @@ function Review({ t }: { t: Talk }) {
       {r.facts.map((f) => (
         <div className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }} key={f}>
           <span className="me-line">{f}</span>
-          {store.profile.facts.some((x) => x.text === f) ? <span className="tag done">追加済み</span> : <button className="btn small" onClick={() => addReviewFact(f)}>追加</button>}
+          {d.profile.facts.some((x) => x.text === f) ? <span className="tag done">追加済み</span> : <button className="btn small" onClick={() => void addReviewFact(f)}>追加</button>}
         </div>
       ))}
     </div>}

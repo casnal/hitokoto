@@ -63,7 +63,7 @@ export function MistakeCard({ m, removable }: { m: Phrase; removable?: boolean }
       <div className="correct" lang="en"><span>{m.en}</span><Spk text={m.en} /></div>
       <div className="meaning">{m.ja}</div>
       {e.reason && <div className="reason">{e.reason}</div>}
-      {removable && <ConfirmButton style={{ alignSelf: "flex-end" }} onConfirm={() => deleteMistake(m)} />}
+      {removable && <ConfirmButton style={{ alignSelf: "flex-end" }} onConfirm={() => void deleteMistake(m)} />}
     </div>
   );
 }
@@ -89,7 +89,7 @@ function OwnRow({ b }: { b: Phrase }) {
         </div>
         <div className="row" style={{ marginTop: 6 }}>
           <button className="btn primary small" disabled={ui.fix.busy || !key.value} onClick={() => void fixSentence(b, note)}>{ui.fix.busy ? "直しています…" : "この文を直す"}</button>
-          <button className="btn small" disabled={ui.fix.busy} onClick={() => dropSentence(b)}>この文は使わない</button>
+          <button className="btn small" disabled={ui.fix.busy} onClick={() => void dropSentence(b)}>この文は使わない</button>
         </div>
         {ui.fix.err && <div className="err" role="alert">{ui.fix.err}</div>}
       </>}

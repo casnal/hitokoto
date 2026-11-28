@@ -1,18 +1,20 @@
-// What the app does: conversations, reviews, the course, registered scenes, practice, backup. No rendering here.
+// What the app does: conversations, reviews, the course, registered scenes, practice, backup.
+// Every change to the learner's data is a database transaction; the screens follow through live queries.
 import { askJSON, CATS, ChatSchema, FixSchema, MODELS, PingSchema, PlanSchema, QuizSchema, ReviewSchema, ScenePrepSchema, type AskOpts, type ModelKey, type ReviewReply } from "./ai";
 import { START_LINE } from "./content";
-import { migrate, norm, removeScene, VERSION } from "./data";
-import { replaceAll } from "./db";
+import { migrate, norm, VERSION } from "./data";
+import { db, kvGet, kvSet, kvUpdate, readAll, replaceAll } from "./db";
 import { chatRules, fixSystem, fixUser, planSystem, planUser, profileLines, quizSystem, quizUser, reviewSystem, reviewUser, scenePrepSystem, scenePrepUser, type TalkOpts } from "./prompts";
+import { dayStr, errCount, levelOf, nextLevel, openErr, openOwn, pickQuiz, pickTargets, practised, withToday } from "./select";
 import { hush, micStop, say } from "./speech";
-import {
-  addFact, addUsage, allPhrases, clip, courseSteps, dayStr, emit, errCount, K, key, levelNow, lsDel, lsGet, lsSet, markDay, openErr, openOwn, ownPhrases,
-  phraseById, save, setStore, settings, store, ui, updateLevel, type ReviewResult, type Talk,
-} from "./state";
-import type { Phrase, Scene } from "./types";
+import { clip, emit, K, key, lsDel, lsGet, lsSet, settings, ui, type ReviewResult, type Talk } from "./state";
+import type { Phrase, Profile, Scene, Usage } from "./types";
 import type { z } from "zod";
 
 /* ---------- AI ---------- */
+function addUsage(model: string, inTok: number, outTok: number) {
+  void kvUpdate("usage", (u: Usage) => { const x = u[model] || (u[model] = { in: 0, out: 0 }); x.in += inTok; x.out += outTok; });
+}
 function ai<T extends z.ZodType>(opts: Omit<AskOpts<T>, "apiKey" | "onUsage">) { return askJSON({ apiKey: key.value, onUsage: addUsage, ...opts }); }
 export function errCopy(e: unknown): string {
   const x = e as { code?: string; detail?: string } | null;
@@ -30,7 +32,18 @@ export function errCopy(e: unknown): string {
     default: return "返事をうまく受け取れませんでした。もう一度ためしてください。";
   }
 }
-const id36 = () => Date.now().toString(36);
+const stamp = () => Date.now().toString(36);
+const markDay = () => kvUpdate("stats", (s) => { s.days = withToday(s.days); });
+function addFactTo(p: Profile, textIn: string, src: "talk" | "fix") {
+  const text = clip(textIn, 120).trim();
+  if (!text || p.facts.some((f) => f.text === text)) return;
+  p.facts = [...p.facts, { id: "f" + stamp(), text, src, at: Date.now() }].slice(-60);
+}
+
+/* ---------- profile ---------- */
+export const saveProfileFields = (fields: Record<string, string>) => kvUpdate("profile", (p) => { p.fields = fields; });
+export const removeFact = (id: string) => kvUpdate("profile", (p) => { p.facts = p.facts.filter((f) => f.id !== id); });
+export const addReviewFact = (text: string) => kvUpdate("profile", (p) => addFactTo(p, text, "talk"));
 
 /* ---------- conversation ---------- */
 type SavedTalk = Pick<Talk, "cat" | "kind" | "stepId" | "sceneId" | "personId" | "partner" | "hintCount" | "system" | "msgs" | "items" | "targets" | "scene" | "goal" | "done">;
@@ -43,30 +56,24 @@ function persistTalk() {
 }
 export function discardSavedTalk() { lsDel(K.talk); emit(); }
 
-const byOldestTry = (a: Phrase, b: Phrase) => (a.tryAt || 0) - (b.tryAt || 0) || errCount(b) - errCount(a);
-/** What the partner should get the learner to say: sentences for this step or scene, plus ones they got wrong before. */
-export function pickTargets({ step, scene }: TalkOpts): Phrase[] {
-  const pick = (list: Phrase[], n: number, taken: Set<string>) => list.filter((p) => !taken.has(p.id)).sort(byOldestTry).slice(0, n);
-  if (step || scene) {
-    const own = pick(openOwn().filter((p) => (scene ? p.sceneId === scene.id : p.stepId === step!.id)), 4, new Set());
-    return [...own, ...pick(openErr(), 1, new Set(own.map((p) => p.id)))];
-  }
-  const errs = pick(openErr(), 3, new Set());
-  return [...errs, ...pick(openOwn().filter((p) => p.seen), 2, new Set(errs.map((p) => p.id)))];
-}
-
 const blankTalk = { phase: "chat" as const, busy: false, err: "", draft: "", hintsOpen: false, review: null };
-export function startTalk(opts: TalkOpts) {
-  const targets = pickTargets(opts), now = Date.now();
-  targets.forEach((m) => { m.tryAt = now; });
-  lsDel(K.talk);
-  const fixed = opts.step || opts.scene;
-  ui.talk = { ...blankTalk, cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free",
-    stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
-    partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : (fixed && fixed.partner) || null, hintCount: 0,
-    system: chatRules({ profile: store.profile, recentScenes: store.stats.recentScenes, level: levelNow() }, opts, targets),
-    msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id), scene: "", goal: "", done: false };
-  save(); window.scrollTo({ top: 0 });
+let starting = false;
+export async function startTalk(opts: TalkOpts) {
+  if (starting) return;
+  starting = true;
+  try {
+    const [phrases, profile, stats, level] = await Promise.all([db.phrases.toArray(), kvGet("profile"), kvGet("stats"), kvGet("level")]);
+    const targets = pickTargets(phrases, { stepId: opts.step && opts.step.id, sceneId: opts.scene && opts.scene.id });
+    await db.phrases.where("id").anyOf(targets.map((p) => p.id)).modify({ tryAt: Date.now() });
+    lsDel(K.talk);
+    const fixed = opts.step || opts.scene;
+    ui.talk = { ...blankTalk, cat: opts.cat ? opts.cat.id : "", kind: opts.step ? "step" : opts.scene ? "scene" : opts.person ? "person" : "free",
+      stepId: opts.step ? opts.step.id : "", sceneId: opts.scene ? opts.scene.id : "", personId: opts.person ? opts.person.id : "",
+      partner: opts.person ? { name: opts.person.name, ja: opts.person.ja } : (fixed && fixed.partner) || null, hintCount: 0,
+      system: chatRules({ profile, recentScenes: stats.recentScenes, level: levelOf(level) }, opts, targets),
+      msgs: [{ role: "user", content: START_LINE }], items: [], targets: targets.map((m) => m.id), scene: "", goal: "", done: false };
+    emit(); window.scrollTo({ top: 0 });
+  } finally { starting = false; }
   void ask();
 }
 export function resumeTalk(t: SavedTalk) {
@@ -90,14 +97,15 @@ export async function ask() {
     if (!t.scene && data.scene_ja) {
       t.scene = clip(data.scene_ja, 200); t.goal = clip(data.goal_ja, 60);
       if (!t.partner && data.partner_name) t.partner = { name: clip(data.partner_name, 40), ja: clip(data.partner_ja, 60) };
-      store.stats.recentScenes = [...store.stats.recentScenes, t.scene].slice(-5);
+      const scene = t.scene;
+      void kvUpdate("stats", (s) => { s.recentScenes = [...s.recentScenes, scene].slice(-5); });
     }
     if (data.goal_done) t.done = true;
     const en = clip(data.reply_en, 400);
     t.items.push({ who: "ai", en, ja: clip(data.reply_ja, 400),
       hints: (data.hints || []).slice(0, 3).map((h) => ({ en: clip(h.en, 200), ja: clip(h.ja, 200) })).filter((h) => h.en), showJa: settings.showJa });
     t.busy = false; t.hintsOpen = false;
-    persistTalk(); save();
+    persistTalk(); emit();
     if (settings.autoplay) say(en);
     scrollEnd();
   } catch (e) {
@@ -123,79 +131,98 @@ export function send(text: string) {
   t.msgs.push({ role: "user", content: text });
   t.items.push({ who: "me", text });
   t.draft = "";
-  markDay(); save();
+  void markDay();
   void ask(); scrollEnd();
 }
 
-/* ---------- after the conversation: one review, saved to the notebook ---------- */
+/* ---------- after the conversation: one review, written to the database in one transaction ---------- */
 export async function finishTalk() {
   const t = ui.talk;
   if (!t || t.busy || !t.items.some((i) => i.who === "me")) return;
   micStop(); if (t.ctl) t.ctl.abort();
   t.phase = "reviewing"; t.err = ""; emit();
-  const targets = t.targets.map(phraseById).filter((p): p is Phrase => !!p);
-  const lines = t.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
   try {
-    const { data } = await ai({ model: settings.reviewModel, system: reviewSystem, messages: [{ role: "user", content: reviewUser(t.scene, profileLines(store.profile), lines, targets) }],
+    const targets = (await db.phrases.bulkGet(t.targets)).filter((p): p is Phrase => !!p);
+    const lines = t.items.map((i) => (i.who === "ai" ? "P: " + i.en : "L: " + i.text)).join("\n");
+    const { data } = await ai({ model: settings.reviewModel, system: reviewSystem, messages: [{ role: "user", content: reviewUser(t.scene, profileLines(await kvGet("profile")), lines, targets) }],
       schema: ReviewSchema, effort: "medium", maxTokens: 16000 });
     if (ui.talk !== t) return;
-    t.review = applyReview(t, data, targets);
+    t.review = await applyReview(t, data);
     t.phase = "review";
-    store.stats.convs = (store.stats.convs || 0) + 1; markDay();
     lsDel(K.talk);
-    save(); window.scrollTo({ top: 0 });
+    emit(); window.scrollTo({ top: 0 });
   } catch (e) {
     if (ui.talk !== t) return;
     t.phase = "chat"; t.err = "ふり返りを作れませんでした。" + errCopy(e);
     emit();
   }
 }
-function applyReview(t: Talk, data: ReviewReply, targets: Phrase[]): ReviewResult {
-  const now = Date.now();
-  const have = new Set(store.profile.facts.map((f) => f.text));
-  const out: ReviewResult = { summary: clip(data.summary_ja, 200), ids: [], retries: [],
-    good: (data.good_ja || []).slice(0, 2).map((g) => clip(g, 120)).filter(Boolean),
-    facts: (data.new_facts_ja || []).slice(0, 3).map((f) => clip(f, 120).trim()).filter((f) => f && !have.has(f)) };
-  const touched = new Set<string>();
-  (data.mistakes || []).slice(0, 8).forEach((x, i) => {
-    const correct = clip(x.correct, 200).trim(); if (!correct) return;
-    const cat = (CATS as readonly string[]).includes(x.category) ? x.category : "不自然な言い方";
-    const err = { said: clip(x.said, 300), reason: clip(x.reason_ja, 120), cat, at: now, context: clip(t.scene, 120) };
-    let m = allPhrases().find((o) => norm(o.en) === norm(correct));     // one record per sentence, whatever its origin
-    if (m) { m.err = { ...err, reason: err.reason || (m.err ? m.err.reason : ""), count: errCount(m) + 1, first: m.err ? m.err.first : now }; m.seen = true; m.ok = 0; m.mastered = false; }
-    else {
-      m = { id: "p" + now.toString(36) + "m" + i, en: correct, ja: clip(x.ja, 200), src: "mistake", err: { ...err, count: 1, first: now }, seen: true, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now };
-      store.phrases[m.id] = m;
+function applyReview(t: Talk, data: ReviewReply): Promise<ReviewResult> {
+  return db.transaction("rw", db.phrases, db.scenes, db.people, db.kv, async () => {
+    const now = Date.now();
+    const phrases = await db.phrases.toArray(), byId = new Map(phrases.map((p) => [p.id, p])), changed = new Map<string, Phrase>();
+    const profile = await kvGet("profile"), have = new Set(profile.facts.map((f) => f.text));
+    const out: ReviewResult = { summary: clip(data.summary_ja, 200), ids: [], retries: [],
+      good: (data.good_ja || []).slice(0, 2).map((g) => clip(g, 120)).filter(Boolean),
+      facts: (data.new_facts_ja || []).slice(0, 3).map((f) => clip(f, 120).trim()).filter((f) => f && !have.has(f)) };
+
+    // mistakes: one record per sentence, whatever its origin
+    (data.mistakes || []).slice(0, 8).forEach((x, i) => {
+      const correct = clip(x.correct, 200).trim(); if (!correct) return;
+      const cat = (CATS as readonly string[]).includes(x.category) ? x.category : "不自然な言い方";
+      const err = { said: clip(x.said, 300), reason: clip(x.reason_ja, 120), cat, at: now, context: clip(t.scene, 120) };
+      let m = phrases.find((o) => norm(o.en) === norm(correct));
+      if (m) { m.err = { ...err, reason: err.reason || (m.err ? m.err.reason : ""), count: errCount(m) + 1, first: m.err ? m.err.first : now }; m.seen = true; m.ok = 0; m.mastered = false; }
+      else {
+        m = { id: "p" + now.toString(36) + "m" + i, en: correct, ja: clip(x.ja, 200), src: "mistake", err: { ...err, count: 1, first: now }, seen: true, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now };
+        phrases.push(m); byId.set(m.id, m);
+      }
+      changed.set(m.id, m); out.ids.push(m.id);
+    });
+    // sentences the partner tried to draw out
+    (data.retries || []).forEach((r) => {
+      const m = byId.get(t.targets[Number(r.index)]); if (!m || out.ids.includes(m.id) || r.status === "not_used") return;
+      m.seen = true;
+      if (r.status === "ok") { m.ok = (m.ok || 0) + 1; if (m.ok >= 2) m.mastered = true; }
+      else { m.ok = 0; if (m.err) { m.err.count += 1; m.err.at = now; } }
+      changed.set(m.id, m); out.retries.push({ id: m.id, ok: r.status === "ok" });
+    });
+    await db.phrases.bulkPut([...changed.values()]);
+
+    // the course step or registered scene, if this was one; it keeps its own character
+    const partner = t.partner && t.partner.name ? { name: t.partner.name, ja: t.partner.ja } : null;
+    const course = await kvGet("course"), step = course ? course.steps.find((x) => x.id === t.stepId) : undefined;
+    if (course && step) {
+      step.tries = (step.tries || 0) + 1; if (t.done) step.passed = true;
+      if (!step.partner && partner) step.partner = partner;
+      await kvSet("course", course);
+      out.step = { title: step.title, passed: step.passed }; ui.plan.sel = null;
     }
-    touched.add(m.id); out.ids.push(m.id);
+    const mine = t.sceneId ? await db.scenes.get(t.sceneId) : undefined;
+    if (mine) {
+      mine.tries = (mine.tries || 0) + 1; if (t.done) mine.passed = true;
+      if (!mine.partner && partner) mine.partner = partner;
+      await db.scenes.put(mine);
+      out.scene = { title: mine.title, passed: t.done };
+    }
+    // only a free conversation adds someone to meet again
+    if (!step && !mine && partner) {
+      const id = t.personId || "p" + now.toString(36), prev = await db.people.get(id);
+      await db.people.put({ id, ...partner, memory: [...(prev ? prev.memory : []), ...(data.partner_memory_en || []).slice(0, 4).map((x) => clip(x, 160))].slice(-10),
+        last: clip(data.recap_ja, 160), meets: (prev ? prev.meets : 0) + 1, at: now });
+      const extra = (await db.people.toArray()).sort((a, b) => b.at - a.at).slice(12);
+      await db.people.bulkDelete(extra.map((x) => x.id));
+      out.person = id;
+    }
+    // next conversation's difficulty, and the tally
+    const turns = t.items.filter((i) => i.who === "me").length, ms = data.mistakes || [];
+    const lv = nextLevel(await kvGet("level"), turns, ms.length, ms.filter((x) => x.category === "言えなかった").length, t.hintCount || 0);
+    await kvSet("level", lv.level);
+    out.level = { from: lv.from, to: lv.to, almost: lv.almost };
+    await kvUpdate("stats", (s) => { s.convs = (s.convs || 0) + 1; s.days = withToday(s.days); });
+    return out;
   });
-  (data.retries || []).forEach((r) => {
-    const m = targets[Number(r.index)]; if (!m || touched.has(m.id)) return;
-    if (r.status !== "not_used") m.seen = true;
-    if (r.status === "ok") { m.ok = (m.ok || 0) + 1; if (m.ok >= 2) m.mastered = true; out.retries.push({ id: m.id, ok: true }); }
-    else if (r.status === "again") { m.ok = 0; if (m.err) { m.err.count += 1; m.err.at = now; } out.retries.push({ id: m.id, ok: false }); }
-  });
-  // the course step or registered scene, if this was one
-  const step = courseSteps().find((x) => x.id === t.stepId);
-  if (step) { step.tries = (step.tries || 0) + 1; if (t.done) step.passed = true; out.step = { title: step.title, passed: step.passed }; ui.plan.sel = null; }
-  const mine = store.scenes[t.sceneId];
-  if (mine) { mine.tries = (mine.tries || 0) + 1; if (t.done) mine.passed = true; out.scene = { title: mine.title, passed: t.done }; }
-  // The partner. A course step or a registered scene keeps its own character; only free conversations add someone to meet again.
-  const owner = step || mine;
-  if (owner) { if (!owner.partner && t.partner && t.partner.name) owner.partner = { name: t.partner.name, ja: t.partner.ja }; }
-  else if (t.partner && t.partner.name) {
-    const id = t.personId || "p" + now.toString(36), prev = store.people[id];
-    store.people[id] = { id, name: t.partner.name, ja: t.partner.ja, memory: [...(prev ? prev.memory : []), ...(data.partner_memory_en || []).slice(0, 4).map((x) => clip(x, 160))].slice(-10),
-      last: clip(data.recap_ja, 160), meets: (prev ? prev.meets : 0) + 1, at: now };
-    Object.values(store.people).sort((x, y) => y.at - x.at).slice(12).forEach((x) => { delete store.people[x.id]; });
-    out.person = id;
-  }
-  // next conversation's difficulty
-  const turns = t.items.filter((i) => i.who === "me").length, ms = data.mistakes || [];
-  out.level = updateLevel(turns, ms.length, ms.filter((x) => x.category === "言えなかった").length, t.hintCount || 0);
-  return out;
 }
-export function addReviewFact(text: string) { addFact(text, "talk"); save(); }
 export function closeReview() { ui.talk = null; emit(); window.scrollTo({ top: 0 }); }
 
 /* ---------- my own scenes: situations the learner registers ---------- */
@@ -203,32 +230,41 @@ export async function prepareScene(sc: Scene) {
   if (ui.scene.busyId) return;
   ui.scene.busyId = sc.id; ui.scene.err = ""; emit();
   try {
-    const { data } = await ai({ model: settings.reviewModel, system: scenePrepSystem(sc), messages: [{ role: "user", content: scenePrepUser(sc, store.profile) }], schema: ScenePrepSchema, effort: "medium", maxTokens: 8000 });
-    const now = Date.now();
-    Object.assign(sc, { title: clip(data.title_ja, 40) || sc.title, goal: clip(data.goal_ja, 60), situation: clip(data.situation_en, 600), ready: true });
-    allPhrases().filter((p) => p.sceneId === sc.id && !p.seen && !p.err).forEach((p) => { delete store.phrases[p.id]; });
-    const have = new Set(allPhrases().map((p) => norm(p.en)));
-    (data.sentences || []).slice(0, 6).forEach((x, i) => {
-      const en = clip(x.en, 200).trim(); if (!en || have.has(norm(en))) return;
-      have.add(norm(en));
-      const id = "p" + now.toString(36) + "c" + i;
-      store.phrases[id] = { id, en, ja: clip(x.ja, 200), src: "scene", sceneId: sc.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now };
+    const { data } = await ai({ model: settings.reviewModel, system: scenePrepSystem(sc), messages: [{ role: "user", content: scenePrepUser(sc, await kvGet("profile")) }], schema: ScenePrepSchema, effort: "medium", maxTokens: 8000 });
+    await db.transaction("rw", db.phrases, db.scenes, async () => {
+      const now = Date.now();
+      await db.scenes.update(sc.id, { title: clip(data.title_ja, 40) || sc.title, goal: clip(data.goal_ja, 60), situation: clip(data.situation_en, 600), ready: true });
+      await db.phrases.where("sceneId").equals(sc.id).filter((p) => !p.seen && !p.err).delete();     // a second preparation replaces what was not yet practised
+      const have = new Set((await db.phrases.toArray()).map((p) => norm(p.en)));
+      const fresh: Phrase[] = [];
+      (data.sentences || []).slice(0, 6).forEach((x, i) => {
+        const en = clip(x.en, 200).trim(); if (!en || have.has(norm(en))) return;
+        have.add(norm(en));
+        fresh.push({ id: "p" + now.toString(36) + "c" + i, en, ja: clip(x.ja, 200), src: "scene", sceneId: sc.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now });
+      });
+      await db.phrases.bulkAdd(fresh);
     });
     ui.scene.open = sc.id;
   } catch (e) { ui.scene.err = "場面を準備できませんでした。" + errCopy(e); }
-  ui.scene.busyId = ""; save();
+  ui.scene.busyId = ""; emit();
 }
-export function addScene(kind: "past" | "future", textIn: string, wantIn: string) {
+export async function addScene(kind: "past" | "future", textIn: string, wantIn: string) {
   const text = clip(textIn.trim(), 800), want = clip(wantIn.trim(), 600);
   if (!text) { ui.scene.err = "どんな場面かを書いてください。"; emit(); return; }
-  const id = "c" + id36();
-  const sc: Scene = { id, kind, text, want, title: clip(text, 14), goal: "", situation: "", ready: false, tries: 0, passed: false, at: Date.now() };
-  store.scenes[id] = sc;
-  ui.scene.adding = false; ui.scene.err = "";
-  save();
+  const sc: Scene = { id: "c" + stamp(), kind, text, want, title: clip(text, 14), goal: "", situation: "", ready: false, tries: 0, passed: false, at: Date.now() };
+  await db.scenes.add(sc);
+  ui.scene.adding = false; ui.scene.err = ""; emit();
   if (key.value) void prepareScene(sc);
 }
-export function deleteScene(id: string) { removeScene(store, id); save(); }
+/** Remove a scene. Sentences already practised stay as the learner's own; the rest go with it. */
+export function deleteScene(id: string) {
+  return db.transaction("rw", db.phrases, db.scenes, async () => {
+    await db.phrases.where("sceneId").equals(id).filter((p) => !practised(p)).delete();
+    await db.phrases.where("sceneId").equals(id).modify((p) => { delete p.sceneId; });
+    await db.scenes.delete(id);
+  });
+}
+export const deletePerson = (id: string) => db.people.delete(id);
 
 /* ---------- correcting or dropping one prepared sentence ---------- */
 export async function fixSentence(b: Phrase, noteIn: string) {
@@ -236,21 +272,24 @@ export async function fixSentence(b: Phrase, noteIn: string) {
   if (!note || ui.fix.busy) return;
   ui.fix.busy = true; ui.fix.err = ""; emit();
   try {
-    const { data } = await ai({ model: settings.reviewModel, effort: "low", maxTokens: 4000, schema: FixSchema, system: fixSystem, messages: [{ role: "user", content: fixUser(b, note, store.profile) }] });
+    const { data } = await ai({ model: settings.reviewModel, effort: "low", maxTokens: 4000, schema: FixSchema, system: fixSystem, messages: [{ role: "user", content: fixUser(b, note, await kvGet("profile")) }] });
     const en = clip(data.en, 200).trim(); if (!en) throw { code: "bad_output" };
-    Object.assign(b, { en, ja: clip(data.ja, 200), seen: false, ok: 0, mastered: false, quizAt: 0 });
-    addFact(data.fact_ja, "fix");
+    await db.transaction("rw", db.phrases, db.kv, async () => {
+      await db.phrases.update(b.id, { en, ja: clip(data.ja, 200), seen: false, ok: 0, mastered: false, quizAt: 0 });
+      await kvUpdate("profile", (p) => addFactTo(p, data.fact_ja, "fix"));     // the reason is kept, so later generations respect it
+    });
     ui.fix.id = "";
   } catch (e) { ui.fix.err = "直せませんでした。" + errCopy(e); }
-  ui.fix.busy = false; save();
+  ui.fix.busy = false; emit();
 }
-export function dropSentence(b: Phrase) {
-  if (b.err) { b.src = "mistake"; delete b.stepId; delete b.sceneId; } else delete store.phrases[b.id];   // a recorded mistake stays in the notebook
-  ui.fix.id = ""; save();
+export async function dropSentence(b: Phrase) {
+  if (b.err) await db.phrases.where("id").equals(b.id).modify((p) => { p.src = "mistake"; delete p.stepId; delete p.sceneId; });   // a recorded mistake stays in the notebook
+  else await db.phrases.delete(b.id);
+  ui.fix.id = ""; emit();
 }
-export function deleteMistake(m: Phrase) {
-  if (m.src === "mistake") delete store.phrases[m.id]; else delete m.err;   // a prepared sentence stays; only its mistake record goes
-  save();
+export async function deleteMistake(m: Phrase) {
+  if (m.src === "mistake") await db.phrases.delete(m.id);
+  else await db.phrases.where("id").equals(m.id).modify((p) => { delete p.err; });   // a prepared sentence stays; only its mistake record goes
 }
 
 /* ---------- the personal plan: a course for this learner, and the sentences they will need ---------- */
@@ -258,51 +297,71 @@ export async function makePlan() {
   if (ui.plan.busy) return;
   ui.plan.busy = true; ui.plan.err = ""; emit();
   try {
-    const existing = ownPhrases().filter((p) => p.src === "course");
-    const { data } = await ai({ model: settings.reviewModel, system: planSystem, messages: [{ role: "user", content: planUser(store.profile, existing) }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
+    const existing = (await db.phrases.where("src").equals("course").toArray());
+    const { data } = await ai({ model: settings.reviewModel, system: planSystem, messages: [{ role: "user", content: planUser(await kvGet("profile"), existing) }], schema: PlanSchema, effort: "medium", maxTokens: 16000 });
     const now = Date.now();
     const steps = (data.course || []).slice(0, 12).map((c, i) => ({ id: "s" + now.toString(36) + i, title: clip(c.title_ja, 40), goal: clip(c.goal_ja, 60), situation: clip(c.situation_en, 500), passed: false, tries: 0 }));
     if (!steps.length) throw { code: "bad_output" };
-    // Course sentences are re-attached by wording, so practice already done carries over to the new course.
-    const old = new Map(existing.map((p) => [norm(p.en), p]));
-    const taken = new Set(allPhrases().filter((p) => p.src !== "course").map((p) => norm(p.en)));
-    (data.sentences || []).slice(0, 60).forEach((x, i) => {
-      const en = clip(x.en, 200).trim(), k = norm(en); if (!en || taken.has(k)) return;
-      taken.add(k);
-      const step = steps[Math.min(steps.length - 1, Math.max(0, Math.round(Number(x.step) || 0)))], prev = old.get(k);
-      if (prev) { prev.stepId = step.id; prev.ja = clip(x.ja, 200); old.delete(k); }
-      else { const id = "p" + now.toString(36) + "k" + i; store.phrases[id] = { id, en, ja: clip(x.ja, 200), src: "course", stepId: step.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now }; }
+    await db.transaction("rw", db.phrases, db.kv, async () => {
+      // Course sentences are re-attached by wording, so practice already done carries over to the new course.
+      const all = await db.phrases.toArray();
+      const old = new Map(all.filter((p) => p.src === "course").map((p) => [norm(p.en), p]));
+      const taken = new Set(all.filter((p) => p.src !== "course").map((p) => norm(p.en)));
+      const puts: Phrase[] = [];
+      (data.sentences || []).slice(0, 60).forEach((x, i) => {
+        const en = clip(x.en, 200).trim(), k = norm(en); if (!en || taken.has(k)) return;
+        taken.add(k);
+        const step = steps[Math.min(steps.length - 1, Math.max(0, Math.round(Number(x.step) || 0)))], prev = old.get(k);
+        if (prev) { puts.push({ ...prev, stepId: step.id, ja: clip(x.ja, 200) }); old.delete(k); }
+        else puts.push({ id: "p" + now.toString(36) + "k" + i, en, ja: clip(x.ja, 200), src: "course", stepId: step.id, seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: now });
+      });
+      // not in the new course: keep only what was practised, without a step
+      const gone: string[] = [];
+      old.forEach((p) => { if (practised(p)) { const { stepId: _drop, ...rest } = p; puts.push(rest); } else gone.push(p.id); });
+      await db.phrases.bulkDelete(gone);
+      await db.phrases.bulkPut(puts);
+      await kvSet("course", { made: now, steps });
     });
-    old.forEach((p) => { if (p.seen || p.mastered || p.err) delete p.stepId; else delete store.phrases[p.id]; });   // not in the new course: keep only what was practised
-    store.course = { made: now, steps };
     ui.plan.sel = null;
   } catch (e) { ui.plan.err = "作れませんでした。" + errCopy(e); }
-  ui.plan.busy = false; save();
+  ui.plan.busy = false; emit();
 }
 
 /* ---------- say-it-again practice ---------- */
-export const quizPool = () => (ui.quizMode === "bank" ? openOwn() : openErr());
-export function nextQuiz(skipId?: string) {
-  const steps = courseSteps();
-  const pos = (p: Phrase) => { const i = p.stepId ? steps.findIndex((x) => x.id === p.stepId) : -1; return i < 0 ? 99 : i; };
-  const order = (a: Phrase, b: Phrase) => (a.quizAt || 0) - (b.quizAt || 0) || pos(a) - pos(b) || errCount(b) - errCount(a);
-  const m = quizPool().filter((p) => p.id !== skipId).sort(order)[0] || quizPool()[0];
-  ui.quiz = m ? { id: m.id, answer: "", result: null, busy: false, gaveUp: false, err: "" } : null;
+async function quizPool(): Promise<Phrase[]> { const ps = await db.phrases.toArray(); return ui.quizMode === "bank" ? openOwn(ps) : openErr(ps); }
+let picking = false;
+export async function nextQuiz(skipId?: string) {
+  if (picking) return;                       // two callers at once would otherwise replace the card being answered
+  picking = true;
+  try {
+    const course = await kvGet("course");
+    const m = pickQuiz(await quizPool(), course ? course.steps : [], skipId);
+    if (m && ui.quiz && ui.quiz.id === m.id && !ui.quiz.result && ui.quiz.learn === !m.seen) return;      // already on it: keep what was typed
+    ui.quiz = m ? { id: m.id, learn: !m.seen, answer: "", result: null, busy: false, gaveUp: false, err: "" } : null;
+    emit();
+  } finally { picking = false; }
 }
 export function setQuizMode(mode: "mistake" | "bank") { micStop(); ui.quizMode = mode; ui.quiz = null; emit(); }
-function settleQuiz(m: Phrase, ok: boolean, note: string) {
-  m.quizAt = Date.now();
-  if (ok) { m.ok = (m.ok || 0) + 1; if (m.ok >= 2) m.mastered = true; } else m.ok = 0;
-  markDay();
-  if (ui.quiz) { ui.quiz.result = { ok, note }; ui.quiz.busy = false; }
-  save();
+async function settleQuiz(m: Phrase, ok: boolean, note: string) {
+  const okCount = ok ? (m.ok || 0) + 1 : 0;
+  await db.phrases.update(m.id, { quizAt: Date.now(), ok: okCount, mastered: ok && okCount >= 2 ? true : m.mastered });
+  await markDay();
+  if (ui.quiz && ui.quiz.id === m.id) { ui.quiz.result = { ok, note }; ui.quiz.busy = false; }
+  emit();
   if (!ok) say(m.en);
 }
-export function giveUpQuiz() { const q = ui.quiz, m = q && phraseById(q.id); if (!q || !m) return; micStop(); q.gaveUp = true; settleQuiz(m, false, "お手本を聞いて、まねして言ってみましょう。"); }
-export function markSeen(m: Phrase) { m.seen = true; m.quizAt = Date.now(); markDay(); nextQuiz(m.id); save(); }
-export function advanceQuiz() { nextQuiz(ui.quiz ? ui.quiz.id : undefined); emit(); }
+export async function giveUpQuiz() {
+  const q = ui.quiz, m = q && (await db.phrases.get(q.id)); if (!q || !m) return;
+  micStop(); q.gaveUp = true; await settleQuiz(m, false, "お手本を聞いて、まねして言ってみましょう。");
+}
+export async function markSeen(m: Phrase) {
+  await db.phrases.update(m.id, { seen: true, quizAt: Date.now() });
+  await markDay();
+  await nextQuiz(m.id);
+}
+export const advanceQuiz = () => nextQuiz(ui.quiz ? ui.quiz.id : undefined);
 export async function checkQuiz() {
-  const q = ui.quiz, m = q && phraseById(q.id); if (!q || !m || q.busy) return;
+  const q = ui.quiz, m = q && (await db.phrases.get(q.id)); if (!q || !m || q.busy) return;
   micStop();
   const ans = clip(q.answer.trim(), 300);
   if (!ans) return;
@@ -312,17 +371,19 @@ export async function checkQuiz() {
   try {
     const { data } = await ai({ model: settings.chatModel, effort: "low", maxTokens: 2000, schema: QuizSchema, system: quizSystem, messages: [{ role: "user", content: quizUser(m, ans) }] });
     if (ui.quiz !== q) return;
-    settleQuiz(m, !!data.ok, clip(data.note_ja, 120));
+    await settleQuiz(m, !!data.ok, clip(data.note_ja, 120));
   } catch (e) {
     if (ui.quiz !== q) return;
     q.busy = false; q.err = errCopy(e); emit();
   }
 }
 
-/* ---------- settings: key, usage, backup ---------- */
-export function usageUsd() {
+/* ---------- settings: level, key, usage, backup ---------- */
+export const setLevel = (n: number) => kvSet("level", { n: Math.min(5, Math.max(1, n)), up: 0 });
+export const resetUsage = () => kvSet("usage", {});
+export function usageUsd(usage: Usage) {
   let usd = 0;
-  for (const [k, u] of Object.entries(store.usage)) { const m = MODELS[k as ModelKey]; if (m) usd += (u.in / 1e6) * m.inUsd + (u.out / 1e6) * m.outUsd; }
+  for (const [k, u] of Object.entries(usage)) { const m = MODELS[k as ModelKey]; if (m) usd += (u.in / 1e6) * m.inUsd + (u.out / 1e6) * m.outUsd; }
   return usd;
 }
 export async function testKey() {
@@ -333,8 +394,8 @@ export async function testKey() {
   } catch (e) { s.keyOk = false; s.keyMsg = errCopy(e); }
   s.testing = false; emit();
 }
-export function exportBackup() {
-  const blob = new Blob([JSON.stringify({ app: "hitokoto", version: VERSION, exported: new Date().toISOString(), data: store }, null, 2)], { type: "application/json" });
+export async function exportBackup() {
+  const blob = new Blob([JSON.stringify({ app: "hitokoto", version: VERSION, exported: new Date().toISOString(), data: await readAll() }, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob); a.download = "hitokoto-backup-" + dayStr() + ".json";
   document.body.append(a); a.click(); a.remove();
@@ -354,8 +415,7 @@ export async function importBackup(file: File) {
 }
 export async function applyImport() {
   const next = ui.set.pending; if (!next) return;
-  await replaceAll(store, next);
-  setStore(next);
+  await replaceAll(next);
   ui.set.pending = null; ui.set.backupMsg = "バックアップの内容に置きかえました。";
   lsDel(K.talk); ui.talk = null; ui.quiz = null;
   emit();

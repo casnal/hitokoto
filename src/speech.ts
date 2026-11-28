@@ -1,5 +1,5 @@
 // Speech out (the device's English voice) and speech in (the browser's recognition): press, speak, check the text, send.
-import { emit, levelNow, ui } from "./state";
+import { emit, live, ui } from "./state";
 
 export const synthOK = typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
 let enVoice: SpeechSynthesisVoice | null = null;
@@ -15,7 +15,7 @@ export function say(text: string, slow = false) {
   micStop();
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = "en-US"; u.rate = slow ? 0.7 : Math.min(1, 0.8 + 0.05 * levelNow());
+  u.lang = "en-US"; u.rate = slow ? 0.7 : Math.min(1, 0.8 + 0.05 * live.level);
   if (enVoice) u.voice = enVoice;
   speechSynthesis.speak(u);
 }

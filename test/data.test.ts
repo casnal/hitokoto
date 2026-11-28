@@ -1,6 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { migrate, repair, removeScene, emptyStore, VERSION } from "../src/data";
+import { migrate, repair, emptyStore, VERSION } from "../src/data";
 
 // A version-1 store as the app wrote it before versions existed.
 const v1 = () => ({
@@ -87,14 +87,4 @@ test("repair drops references to missing steps and scenes", () => {
   const r = repair(d);
   assert.equal(r.phrases.b1.stepId, undefined);
   assert.equal(r.phrases.b3.sceneId, undefined);
-});
-
-test("removing a scene keeps practised sentences and deletes untouched ones", () => {
-  const d = migrate(v1());
-  d.phrases.x = { id: "x", en: "New.", ja: "", src: "scene", sceneId: "c1", seen: false, ok: 0, mastered: false, quizAt: 0, tryAt: 0, at: 0 };
-  removeScene(d, "c1");
-  assert.equal(d.scenes.c1, undefined);
-  assert.equal(d.phrases.x, undefined);
-  assert.equal(d.phrases.b3.sceneId, undefined);
-  assert.equal(d.phrases.b3.en, "We build software.");
 });

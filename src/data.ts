@@ -97,12 +97,3 @@ export function repair(input: unknown): Store {
   }
   return d;
 }
-
-/** Remove a registered scene. Sentences already practised stay as the learner's own; the rest go with it. */
-export function removeScene(d: Store, sceneId: string): void {
-  for (const [id, p] of Object.entries(d.phrases)) {
-    if (p.sceneId !== sceneId) continue;
-    if (p.seen || p.mastered || p.err) delete p.sceneId; else delete d.phrases[id];
-  }
-  delete d.scenes[sceneId];
-}

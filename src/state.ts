@@ -1,25 +1,18 @@
-// App state: the learner's data (durable) and the state of the screens (lost on reload), with one change signal for React.
+// Session state: what the screens are doing right now (lost on reload), settings and the API key, with one change signal
+// for React. The learner's data is not here; it lives in the database (db.ts) and reaches the screens through data-context.tsx.
 import { useSyncExternalStore } from "react";
-import { emptyStore } from "./data";
-import { persist } from "./db";
 import type { ModelKey } from "./ai";
-import type { Partner, Phrase, Store } from "./types";
+import type { Partner, Store } from "./types";
 
 /* ---------- small helpers ---------- */
 export const clip = (s: unknown, n: number) => String(s == null ? "" : s).slice(0, n);
-export function dayStr(d = new Date()) {
-  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-}
 export const shortDate = (ms: number) => { const d = new Date(ms); return (d.getMonth() + 1) + "/" + d.getDate(); };
 export const lsGet = <T,>(k: string): T | null => { try { return JSON.parse(localStorage.getItem(k) || "null") as T | null; } catch { return null; } };
 export const lsSet = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } };
 export const lsDel = (k: string) => { try { localStorage.removeItem(k); } catch { /* ignore */ } };
 export const K = { settings: "hitokoto-settings", key: "hitokoto-api-key", talk: "hitokoto-talk" };
 
-/* ---------- the learner's data ---------- */
-export let store: Store = emptyStore();
-export function setStore(s: Store) { store = s; }
-
+/* ---------- settings and key (small, synchronous, kept in localStorage) ---------- */
 export interface Settings { autoplay: boolean; showJa: boolean; chatModel: ModelKey; reviewModel: ModelKey }
 export const settings: Settings = Object.assign({ autoplay: true, showJa: false, chatModel: "haiku", reviewModel: "opus" } as Settings, lsGet<Partial<Settings>>(K.settings) || {});
 export const saveSettings = () => { lsSet(K.settings, settings); emit(); };
@@ -39,10 +32,12 @@ export interface Talk {
   phase: "chat" | "reviewing" | "review"; system: string; msgs: { role: "user" | "assistant"; content: string | unknown[] }[]; items: TalkItem[]; targets: string[];
   scene: string; goal: string; done: boolean; busy: boolean; err: string; draft: string; hintsOpen: boolean; review: ReviewResult | null; ctl?: AbortController;
 }
-export interface Quiz { id: string; answer: string; result: { ok: boolean; note: string } | null; busy: boolean; gaveUp: boolean; err: string }
+/** The practice card on screen. `learn` is fixed when the card is chosen, so a database update cannot flip it mid-answer. */
+export interface Quiz { id: string; learn: boolean; answer: string; result: { ok: boolean; note: string } | null; busy: boolean; gaveUp: boolean; err: string }
 
 export const ui = {
   ready: false,
+  fatal: "",
   view: "talk" as "talk" | "notes" | "retry" | "settings",
   talk: null as Talk | null,
   editProfile: false,
@@ -64,48 +59,6 @@ const listeners = new Set<() => void>();
 export function emit() { version++; listeners.forEach((f) => f()); }
 /** Re-render the calling component whenever app state changes. */
 export function useApp() { return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => version); }
-/** Persist the learner's data and refresh the screens. */
-export function save() { void persist(store); emit(); }
 
-/* ---------- views onto the data ---------- */
-export const allPhrases = () => Object.values(store.phrases);
-export const phraseById = (id: string): Phrase | undefined => store.phrases[id];
-export const withErr = () => allPhrases().filter((p) => p.err);                    // the mistake notebook
-export const openErr = () => withErr().filter((p) => !p.mastered);
-export const ownPhrases = () => allPhrases().filter((p) => p.src !== "mistake");   // sentences prepared for the learner
-export const openOwn = () => ownPhrases().filter((p) => !p.mastered);
-export const courseSteps = () => (store.course ? store.course.steps : []);
-export const stepIndex = (id: string) => courseSteps().findIndex((x) => x.id === id);
-export const myScenes = () => Object.values(store.scenes).sort((a, b) => b.at - a.at);
-export const errCount = (p: Phrase) => (p.err ? p.err.count : 0);
-
-export function addFact(text: string, src: "talk" | "fix") {
-  text = clip(text, 120).trim();
-  if (!text || store.profile.facts.some((f) => f.text === text)) return;
-  store.profile.facts = [...store.profile.facts, { id: "f" + Date.now().toString(36), text, src, at: Date.now() }].slice(-60);
-}
-export function addUsage(model: string, inTok: number, outTok: number) {
-  const u = store.usage[model] || (store.usage[model] = { in: 0, out: 0 });
-  u.in += inTok; u.out += outTok; void persist(store);
-}
-export function markDay() { const t = dayStr(); if (!store.stats.days.includes(t)) store.stats.days = [...store.stats.days, t].slice(-365); }
-export function streak() {
-  const set = new Set(store.stats.days), d = new Date();
-  if (!set.has(dayStr(d))) d.setDate(d.getDate() - 1);
-  let n = 0; while (set.has(dayStr(d))) { n++; d.setDate(d.getDate() - 1); }
-  return n;
-}
-
-/* ---------- level: how hard the partner talks, adjusted after every conversation ---------- */
-export const levelNow = () => Math.min(5, Math.max(1, Math.round(store.level.n || 2)));
-export function updateLevel(turns: number, mistakes: number, japanese: number, hints: number) {
-  const from = levelNow(); let n = from, up = store.level.up || 0;
-  if (turns >= 3) {
-    const hard = mistakes / turns >= 0.7 || japanese / turns >= 0.34 || hints / turns >= 0.6;
-    const easy = turns >= 4 && mistakes / turns <= 0.25 && japanese === 0 && hints / turns <= 0.2;
-    if (hard) { n = Math.max(1, n - 1); up = 0; }
-    else if (easy) { up += 1; if (up >= 2) { n = Math.min(5, n + 1); up = 0; } }
-  }
-  store.level = { n, up };
-  return { from, to: n, almost: n === from && up === 1 };
-}
+/** Values the non-React modules need without touching the database (kept current by DataProvider). */
+export const live = { level: 2 };

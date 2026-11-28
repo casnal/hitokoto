@@ -1,19 +1,20 @@
 import { useRef, useState } from "react";
 import { MODELS, type ModelKey } from "../ai";
 import { LEVELS } from "../content";
-import { storageKind } from "../db";
-import { applyImport, exportBackup, importBackup, makePlan, testKey, usageUsd } from "../logic";
+import { useData } from "../data-context";
+import { applyImport, exportBackup, importBackup, makePlan, resetUsage, setLevel, testKey, usageUsd } from "../logic";
+import { levelOf, ownPhrases } from "../select";
 import { promptInstall, standalone } from "../pwa";
 import { micOK, synthOK } from "../speech";
-import { courseSteps, emit, key, levelNow, ownPhrases, save, saveSettings, setKey, settings, store, ui } from "../state";
+import { emit, key, saveSettings, setKey, settings, ui } from "../state";
 
 declare const __BUILD__: string;
 
 export function SettingsView() {
-  const s = ui.set, lv = levelNow(), usd = usageUsd(), plan = ui.plan, steps = courseSteps();
+  const d = useData(), own = ownPhrases(d.phrases);
+  const s = ui.set, lv = levelOf(d.level), usd = usageUsd(d.usage), plan = ui.plan, steps = d.course ? d.course.steps : [];
   const [keyInput, setKeyInput] = useState("");
   const file = useRef<HTMLInputElement>(null);
-  const setLevel = (n: number) => { store.level = { n: Math.min(5, Math.max(1, n)), up: 0 }; save(); };
   const saveKey = () => {
     const v = keyInput.trim();
     if (!v) { s.keyOk = false; s.keyMsg = "キーを貼りつけてください。"; emit(); return; }
@@ -65,15 +66,15 @@ export function SettingsView() {
       <div className="kv"><span>いま</span><b>{lv} / 5　{LEVELS[lv].name}</b></div>
       <p className="tip">会話のたびに、間違いの数・日本語になった回数・ヒントを見た回数から自動で上下します。合わないときはここで変えられます。</p>
       <div className="row">
-        <button className="btn wide" disabled={lv <= 1} onClick={() => setLevel(lv - 1)}>やさしくする</button>
-        <button className="btn wide" disabled={lv >= 5} onClick={() => setLevel(lv + 1)}>むずかしくする</button>
+        <button className="btn wide" disabled={lv <= 1} onClick={() => void setLevel(lv - 1)}>やさしくする</button>
+        <button className="btn wide" disabled={lv >= 5} onClick={() => void setLevel(lv + 1)}>むずかしくする</button>
       </div>
     </div>
 
     {steps.length > 0 && <div className="card">
       <h3>コースと自分の文</h3>
       <div className="kv"><span>コース</span><b>{steps.filter((x) => x.passed).length} / {steps.length}</b></div>
-      <div className="kv"><span>自分の文（言える / 全部）</span><b>{ownPhrases().filter((p) => p.mastered).length} / {ownPhrases().length}</b></div>
+      <div className="kv"><span>自分の文（言える / 全部）</span><b>{own.filter((p) => p.mastered).length} / {own.length}</b></div>
       <p className="tip">プロフィールを書き足したら作り直せます。ステップの達成はリセットされますが、練習した文の記録は残ります。</p>
       <button className="btn small" style={{ alignSelf: "flex-start" }} disabled={!key.value || plan.busy} onClick={() => void makePlan()}>{plan.busy ? "作っています…（1分ほど）" : "プロフィールから作り直す"}</button>
       {plan.err && <div className="err" role="alert">{plan.err}</div>}
@@ -81,18 +82,18 @@ export function SettingsView() {
 
     <div className="card">
       <h3>このスマホでの利用量（目安）</h3>
-      {(Object.keys(MODELS) as ModelKey[]).map((k) => { const x = store.usage[k] || { in: 0, out: 0 };
+      {(Object.keys(MODELS) as ModelKey[]).map((k) => { const x = d.usage[k] || { in: 0, out: 0 };
         return <div className="kv" key={k}><span>{MODELS[k].label.split("（")[0]}</span><b>{Math.round((x.in + x.out) / 1000).toLocaleString()}K tokens</b></div>; })}
       <div className="kv"><span>料金の目安</span><b>${usd.toFixed(usd < 1 ? 3 : 2)}</b></div>
       <p className="tip">公開されている単価から計算した概算です。正確な金額はClaude Consoleで確認してください。</p>
-      <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={() => { store.usage = {}; save(); }}>ゼロにもどす</button>
+      <button className="btn small" style={{ alignSelf: "flex-start" }} onClick={() => void resetUsage()}>ゼロにもどす</button>
     </div>
 
     <div className="card">
       <h3>バックアップ</h3>
       <p className="tip">「読み込む」は、いまのデータをバックアップの内容に置きかえます。ノートと記録はこのスマホのブラウザの中にあります。ブラウザのデータを消すと一緒に消えるので、ときどき書き出しておくと安心です（APIキーは含まれません）。</p>
       <div className="row">
-        <button className="btn wide" onClick={exportBackup}>書き出す</button>
+        <button className="btn wide" onClick={() => void exportBackup()}>書き出す</button>
         <button className="btn wide" onClick={() => file.current && file.current.click()}>読み込む</button>
       </div>
       <input id="backup-file" ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files && e.target.files[0]; if (f) void importBackup(f); e.target.value = ""; }} />
@@ -109,7 +110,7 @@ export function SettingsView() {
         : ui.shell.canInstall ? <button className="btn primary" onClick={() => void promptInstall()}>アプリとしてインストール</button>
         : <p className="tip">Chromeの右上のメニュー（︙）から「ホーム画面に追加」または「アプリをインストール」を選ぶと、アプリのように開けます。</p>}
       <div className="kv"><span>版</span><b>{__BUILD__}</b></div>
-      <div className="kv"><span>データの保存先</span><b>{storageKind()}</b></div>
+      <div className="kv"><span>データの保存先</span><b>IndexedDB</b></div>
       <div className="kv"><span>データの保護</span><b>{ui.shell.persisted === true ? "有効" : ui.shell.persisted === false ? "未設定" : "確認中"}</b></div>
       <div className="kv"><span>音声認識</span><b>{micOK ? "使えます" : "使えません"}</b></div>
       <div className="kv"><span>読み上げ</span><b>{synthOK ? "使えます" : "使えません"}</b></div>

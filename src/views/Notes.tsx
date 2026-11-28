@@ -1,10 +1,12 @@
 import { CATS } from "../ai";
 import { CAT_TIPS } from "../content";
-import { emit, ui, withErr } from "../state";
+import { useData } from "../data-context";
+import { withErr } from "../select";
+import { emit, ui } from "../state";
 import { MistakeCard } from "./parts";
 
 export function NotesView() {
-  const all = withErr(), n = ui.notes;
+  const all = withErr(useData().phrases), n = ui.notes;
   if (!all.length) return <>
     <h2>まちがいノート</h2>
     <div className="notice">まだ記録がありません。会話をして「会話を終えてふり返る」を押すと、あなたの文・正しい言い方・理由がここにたまっていきます。</div>
